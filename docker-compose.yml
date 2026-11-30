@@ -33,7 +33,13 @@ services:
     networks:
       - smartoffice-net
 
+  # Backend di dalam Docker bersifat opsional (profil "docker-backend"). Bawaannya backend Flask
+  # berjalan langsung di Windows (run_windows.bat) karena Docker Desktop di Windows tidak bisa
+  # mengakses webcam dan mikrofon laptop. Backend Windows memakai PostgreSQL di atas lewat
+  # DATABASE_URL di backend/.env. Jalankan versi Docker penuh dengan:
+  #   docker compose --profile docker-backend up -d   (dan SMARTOFFICE_API_URL=http://backend:5000 di .env)
   backend:
+    profiles: ["docker-backend"]
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -50,17 +56,28 @@ services:
       MQTT_BROKER_HOST: mosquitto
       MQTT_BROKER_PORT: "1883"
       MQTT_TOPIC: ${MQTT_TOPIC:-smartoffice/scd40/telemetry}
-      SMARTOFFICE_WEB_ORIGIN: http://127.0.0.1:3000,http://localhost:3000
+      SMARTOFFICE_WEB_ORIGIN: ${SMARTOFFICE_WEB_ORIGIN:-http://127.0.0.1:3000,http://localhost:3000}
+      SMARTOFFICE_PUBLIC_URL: ${SMARTOFFICE_PUBLIC_URL:-}
+      SMARTOFFICE_GOOGLE_CLIENT_ID: ${SMARTOFFICE_GOOGLE_CLIENT_ID:-}
+      SMARTOFFICE_GOOGLE_CLIENT_SECRET: ${SMARTOFFICE_GOOGLE_CLIENT_SECRET:-}
+      SMARTOFFICE_COOKIE_SECURE: ${SMARTOFFICE_COOKIE_SECURE:-0}
       SMARTOFFICE_AUTO_SEED: ${SMARTOFFICE_AUTO_SEED:-0}
       SMARTOFFICE_ADMIN_USER: ${SMARTOFFICE_ADMIN_USER:-admin}
       SMARTOFFICE_ADMIN_PASSWORD: ${SMARTOFFICE_ADMIN_PASSWORD:-}
       SMARTOFFICE_CAMERA_SOURCE: ${SMARTOFFICE_CAMERA_SOURCE:-}
+      SMARTOFFICE_CAMERA_AUTOSTART: ${SMARTOFFICE_CAMERA_AUTOSTART:-0}
     ports:
       - "5000:5000"
     volumes:
       - ./backend/snapshots:/app/backend/snapshots
       - ./backend/training_data:/app/backend/training_data
       - ./backend/dataset_images:/app/backend/dataset_images
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     networks:
       - smartoffice-net
 
@@ -69,13 +86,14 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        SMARTOFFICE_API_URL: http://backend:5000
+        SMARTOFFICE_API_URL: ${SMARTOFFICE_API_URL:-http://host.docker.internal:5000}
     container_name: smartoffice-frontend
     restart: unless-stopped
-    depends_on:
-      - backend
     environment:
-      SMARTOFFICE_API_URL: http://backend:5000
+      # Bawaan: backend Flask di Windows (host). Untuk backend Docker isi http://backend:5000.
+      SMARTOFFICE_API_URL: ${SMARTOFFICE_API_URL:-http://host.docker.internal:5000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "3000:3000"
     networks:
