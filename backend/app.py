@@ -11,15 +11,18 @@ import atexit
 from collections import deque, Counter
 from datetime import datetime, timezone
 from admin_auth import register_admin_auth
+from camera_sources import camera_candidates, open_camera, scan_local_cameras
 from camera_worker import CameraWorker
 from database import Database, get_db_engine_name, resolve_database_target
 from mqtt_listener import get_mqtt_config, start_mqtt_listener
 from sensor_dataset import register_sensor_dataset
-from settings_store import SettingsStore, validate_detection, validate_audio
+from room_insights import register_room_insights
+from room_history import record_sensor_reading, register_room_history, update_sensor_state
+from settings_store import SettingsStore, validate_camera, validate_detection, validate_audio
 
 import cv2
 import numpy as np
-from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory, stream_with_context
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory, stream_with_context
 from ultralytics import YOLO
 
 try:
@@ -65,6 +68,7 @@ DETECTION_CONFIDENCE = saved_detection["confidence"]
 ZONE_CONFIG = saved_detection["zone"]
 AUDIO_THRESHOLD_DBFS = settings_store.load("audio", {"threshold_dbfs": AUDIO_THRESHOLD_DBFS})["threshold_dbfs"]
 settings_lock = threading.Lock()
+CAMERA_AUTOSTART = os.environ.get("SMARTOFFICE_CAMERA_AUTOSTART") == "1"
 AUDIO_CALIBRATION_SEGMENTS = 2
 audio_calibrate_event = threading.Event()
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
@@ -85,6 +89,8 @@ latest_frame = None
 latest_clean_frame = None
 last_detection = False
 camera_retry_requested = False
+camera_scan_requested = False
+camera_preference = settings_store.load("camera", {"index": None})["index"]
 system_state = {
     "person_detected": False, "person_count": 0, "person_confidence": 0.0,
     "visual_activity": "Menunggu kamera", "desk_objects": [],
@@ -92,7 +98,9 @@ system_state = {
     "sensor_status": "Mode demo (data dummy)", "sensor_updated_at": None,
     "mqtt_status": "Menunggu inisialisasi MQTT", "mqtt_last_message_at": None,
     "final_validation": "Menunggu kamera...", "snapshots": [],
-    "camera_status": "Mencari kamera", "camera_index": None,
+    "camera_status": "Mencari kamera" if CAMERA_AUTOSTART else "Kamera mati", "camera_index": None,
+    "camera_preference": camera_preference, "available_camera_indices": [],
+    "camera_scanning": False, "camera_configured_stream": False,
     "last_frame_at": None,
     "tracking_method": "Centroid Tracker",
     "frame_brightness": None, "dark_frame": False, "dark_frame_events": 0,
@@ -116,6 +124,12 @@ db_write = database.write
 
 init_database()
 register_sensor_dataset(app, db_connect)
+register_room_insights(app, db_connect, settings_store, system_state, state_lock)
+register_room_history(app, db_connect, state_lock, system_state)
+
+
+def persist_sensor_reading(reading, transport):
+    return record_sensor_reading(db_connect, reading, transport)
 
 
 def save_evaluation_sample(frame, people, confidence, activity, objects):
@@ -325,13 +339,6 @@ def save_snapshot(frame, people, confidence, trigger="manual"):
     return item
 
 
-def demo_frame():
-    frame = np.full((480, 640, 3), (38, 48, 65), dtype=np.uint8)
-    cv2.putText(frame, "MODE DEMO - MENCARI KAMERA LAPTOP...", (55, 55), cv2.FONT_HERSHEY_SIMPLEX, .62, (255, 255, 255), 2)
-    cv2.putText(frame, "Pastikan aplikasi lain tidak memakai kamera", (105, 440), cv2.FONT_HERSHEY_SIMPLEX, .5, (210, 220, 230), 1)
-    return frame
-
-
 def detect_face_boxes(frame):
     """Run lightweight YuNet once per frame and return face boxes in source-frame coordinates."""
     if FACE_DETECTOR is None:
@@ -401,11 +408,11 @@ def blur_face_oval(frame, box, source=None, detected_faces=None):
 
 
 def generate_video_frames():
-    global latest_frame, latest_clean_frame, last_detection, camera_retry_requested
+    global latest_frame, latest_clean_frame, last_detection, camera_retry_requested, camera_scan_requested
     cap = None
-    camera_index = None
+    active_source = None
     retry_at = 0.0
-    was_demo = False
+    was_disconnected = True
     previous_centers = []
     active_tracks = {}
     next_track_id = 1
@@ -428,94 +435,98 @@ def generate_video_frames():
             close_zone_visit(visit_id, entered_epoch, datetime.now().astimezone().isoformat(timespec="seconds"))
 
     try:
-        while True:
+        while camera_worker.power()[0]:
             now = time.time()
             with state_lock:
                 force_retry = camera_retry_requested
+                scan_requested = camera_scan_requested
+                preference = camera_preference
                 camera_retry_requested = False
+                camera_scan_requested = False
             if force_retry:
                 retry_at = 0.0
-                for tracked_id in list(zone_visits):
-                    finish_zone_visit(tracked_id)
-                active_tracks.clear()
-                session_id = uuid.uuid4().hex[:12]
+                was_disconnected = True
                 if cap is not None:
                     cap.release()
                 cap = None
+                active_source = None
+                with state_lock:
+                    latest_frame = latest_clean_frame = None
             ok, frame = (False, None)
             if cap is not None and cap.isOpened():
-                ok, frame = cap.read()
+                try:
+                    ok, frame = cap.read()
+                    ok = ok and frame is not None
+                except cv2.error:
+                    pass
 
-            # Try configured camera source or common webcam indices; retry every 3 seconds if unavailable.
             if not ok and now >= retry_at:
+                was_disconnected = True
                 if cap is not None:
                     cap.release()
                 cap = None
-                custom_cam = os.environ.get("SMARTOFFICE_CAMERA_SOURCE", "").strip()
-                if custom_cam:
-                    source_arg = int(custom_cam) if custom_cam.isdigit() else custom_cam
-                    candidate = cv2.VideoCapture(source_arg)
-                    if candidate.isOpened():
-                        read_ok, first_frame = candidate.read()
-                        if read_ok:
-                            cap, camera_index, ok, frame = candidate, custom_cam, True, first_frame
-                    if not ok:
-                        candidate.release()
-                else:
-                    backends = (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY) if os.name == "nt" else (cv2.CAP_ANY,)
-                    for index in range(4):
-                        if os.name != "nt" and not os.path.exists(f"/dev/video{index}"):
-                            continue
-                        for backend in backends:
-                            candidate = cv2.VideoCapture(index, backend)
-                            if candidate.isOpened():
-                                candidate.set(cv2.CAP_PROP_FRAME_WIDTH, 480)
-                                candidate.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
-                                candidate.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                                read_ok, first_frame = candidate.read()
-                                if read_ok:
-                                    cap, camera_index, ok, frame = candidate, index, True, first_frame
-                                    break
-                            candidate.release()
-                        if ok:
-                            break
-                retry_at = now + 3
+                active_source = None
+                for candidate in camera_candidates(preference, os.environ.get("SMARTOFFICE_CAMERA_SOURCE", "").strip()):
+                    if not camera_worker.power()[0]:
+                        break
+                    cap, frame = open_camera(candidate)
+                    if cap is not None:
+                        active_source, ok = candidate, True
+                        break
+                retry_at = time.time() + 3
+
+            camera_index = active_source if ok and isinstance(active_source, int) else None
+            if scan_requested:
+                try:
+                    found = scan_local_cameras(camera_index, lambda: camera_worker.power()[0])
+                    with state_lock:
+                        if camera_worker.power()[0] and not camera_retry_requested:
+                            system_state["available_camera_indices"] = found
+                finally:
+                    with state_lock:
+                        system_state["camera_scanning"] = False
 
             if not ok:
-                was_demo = True
+                was_disconnected = True
                 for tracked_id in list(zone_visits):
                     finish_zone_visit(tracked_id)
-                frame = demo_frame()
                 with state_lock:
-                    latest_frame = frame.copy()
+                    previous_index = system_state["camera_index"]
+                    latest_frame = latest_clean_frame = None
                     system_state.update({
                         "person_detected": False, "person_count": 0, "person_confidence": 0.0,
                         "visual_activity": "Kamera belum tersedia", "desk_objects": [],
-                        "final_validation": "Mode demo: menunggu kamera laptop",
-                        "camera_status": "Mencari kamera laptop", "camera_index": None,
-                        "last_frame_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "final_validation": "Menunggu kamera yang dapat digunakan",
+                        "camera_status": "Kamera pilihan belum tersedia" if preference is not None else "Mencari kamera yang tersedia",
+                        "camera_index": None, "camera_configured_stream": False,
+                        "last_frame_at": None, "dark_frame": False, "frame_brightness": None,
                         "zone_duration_sec": 0.0,
                     })
-                ok, buffer = cv2.imencode(".jpg", frame)
-                if ok:
-                    try:
-                        yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n"
-                    except GeneratorExit:
-                        if cap is not None:
-                            cap.release()
-                        raise
+                    if not scan_requested and previous_index in system_state["available_camera_indices"]:
+                        system_state["available_camera_indices"] = [index for index in system_state["available_camera_indices"] if index != previous_index]
+                yield None
                 time.sleep(.2)
                 continue
 
-            if was_demo:
+            if was_disconnected:
+                for tracked_id in list(zone_visits):
+                    finish_zone_visit(tracked_id)
                 last_detection = False
-                was_demo = False
+                was_disconnected = False
                 session_id = uuid.uuid4().hex[:12]
                 active_tracks.clear()
                 previous_centers = []
+                count_history.clear()
+                activity_history.clear()
                 last_perf_at = time.perf_counter()
             with state_lock:
-                system_state.update({"camera_status": "Kamera terhubung", "camera_index": camera_index})
+                if camera_retry_requested:
+                    continue
+                system_state.update({"camera_status": "Kamera terhubung", "camera_index": camera_index,
+                                     "camera_configured_stream": isinstance(active_source, str)})
+                available = system_state["available_camera_indices"]
+                if camera_index is not None and camera_index not in available:
+                    system_state["available_camera_indices"] = sorted([*available, camera_index])
             if frame.shape[1] > 480:
                 ratio = 480.0 / frame.shape[1]
                 frame = cv2.resize(frame, (480, int(frame.shape[0] * ratio)), interpolation=cv2.INTER_AREA)
@@ -539,6 +550,8 @@ def generate_video_frames():
                 last_perf_at = time.perf_counter()
                 cv2.putText(frame, f"FRAME GELAP - DETEKSI DILEWATI ({brightness:.1f}/255)", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .58, (100, 220, 255), 2)
                 with state_lock:
+                    if camera_retry_requested:
+                        continue
                     system_state.update({
                         "person_detected": False, "person_count": 0, "person_confidence": 0.0,
                         "visual_activity": "Frame gelap; deteksi dilewati", "desk_objects": [],
@@ -654,11 +667,14 @@ def generate_video_frames():
                 cv2.line(frame, (x,y), (x,y+sy*length), roi_color, 2)
             cv2.putText(frame, "ZONA KERJA", (x1 + 5, max(16, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, .42, roi_color, 1, cv2.LINE_AA)
             cv2.putText(frame, f"Orang: {count} | Confidence rata-rata: {confidence * 100:.1f}%", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .62, (255, 255, 255), 2)
-            cv2.putText(frame, f"Kamera laptop #{camera_index} | {activity}", (12, 54), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 2)
+            camera_label = f"Kamera {camera_index + 1}" if camera_index is not None else "Kamera terkonfigurasi"
+            cv2.putText(frame, f"{camera_label} | {activity}", (12, 54), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 2)
             elapsed = max(1e-6, time.perf_counter() - last_perf_at)
             camera_fps = 1.0 / elapsed
             last_perf_at = time.perf_counter()
             with state_lock:
+                if camera_retry_requested:
+                    continue
                 latest_frame = frame.copy()
                 system_state.update({
                     "person_detected": count > 0, "person_count": count,
@@ -698,7 +714,7 @@ def generate_video_frames():
             finish_zone_visit(tracked_id)
 
 
-camera_worker = CameraWorker(generate_video_frames)
+camera_worker = CameraWorker(generate_video_frames, enabled=CAMERA_AUTOSTART)
 atexit.register(camera_worker.stop)
 
 
@@ -732,28 +748,42 @@ def index():
 
 @app.route("/video_feed")
 def video_feed():
+    if not camera_worker.power()[0]:
+        return jsonify(message="Kamera dimatikan."), 503
     return Response(stream_with_context(camera_worker.subscribe()), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+def refresh_sensor_status():
+    if system_state["co2_ppm"] is None:
+        tick = int(time.time() // 4)
+        system_state.update({
+            "co2_ppm": 620 + (tick % 8) * 35,
+            "temperature_c": round(24.0 + (tick % 5) * .3, 1),
+            "humidity_percent": round(48.0 + (tick % 7) * 1.2, 1),
+            "sensor_status": "Mode demo (data dummy)",
+        })
+    elif system_state["sensor_updated_at"] and system_state["sensor_status"] == "Data SCD40 diterima":
+        try:
+            updated = datetime.fromisoformat(system_state["sensor_updated_at"])
+            age = (datetime.now().astimezone() - updated).total_seconds()
+            if age > 30:
+                system_state["sensor_status"] = "Data SCD40 kedaluwarsa"
+        except ValueError:
+            system_state["sensor_status"] = "Waktu data SCD40 tidak valid"
+
+
+@app.get("/api/member/status")
+def member_status():
+    with state_lock:
+        refresh_sensor_status()
+        keys = ("co2_ppm", "temperature_c", "humidity_percent", "sensor_updated_at", "sensor_status")
+        return jsonify({key: system_state[key] for key in keys})
 
 
 @app.route("/api/status")
 def api_status():
     with state_lock:
-        if system_state["co2_ppm"] is None:
-            tick = int(time.time() // 4)
-            system_state.update({
-                "co2_ppm": 620 + (tick % 8) * 35,
-                "temperature_c": round(24.0 + (tick % 5) * .3, 1),
-                "humidity_percent": round(48.0 + (tick % 7) * 1.2, 1),
-                "sensor_status": "Mode demo (data dummy)",
-            })
-        elif system_state["sensor_updated_at"] and system_state["sensor_status"] == "Data SCD40 diterima":
-            try:
-                updated = datetime.fromisoformat(system_state["sensor_updated_at"])
-                age = (datetime.now().astimezone() - updated).total_seconds()
-                if age > 30:
-                    system_state["sensor_status"] = "Data SCD40 kedaluwarsa"
-            except ValueError:
-                system_state["sensor_status"] = "Waktu data SCD40 tidak valid"
+        refresh_sensor_status()
         today = datetime.now().astimezone().date().isoformat()
         system_state["zone_entries_today"] = int(db_read(
             "SELECT COUNT(*) AS n FROM zone_visits WHERE entered_at LIKE ?", (today + "%",)
@@ -761,18 +791,95 @@ def api_status():
         system_state["zone_exits_today"] = int(db_read(
             "SELECT COUNT(*) AS n FROM zone_visits WHERE exited_at LIKE ?", (today + "%",)
         )[0]["n"] or 0)
-        response = jsonify(system_state.copy())
+        payload = system_state.copy()
+        enabled, running = camera_worker.power()
+        if not enabled:
+            payload.update(camera_status="Melepas kamera" if running else "Kamera mati", last_frame_at=None,
+                           dark_frame=False, camera_index=None, camera_configured_stream=False)
+        response = jsonify(payload)
         response.headers["Cache-Control"] = "no-store"
         return response
 
 
 @app.route("/api/camera/reconnect", methods=["POST"])
 def reconnect_camera():
-    global camera_retry_requested
     with state_lock:
-        camera_retry_requested = True
-        system_state["camera_status"] = "Mencoba menyambungkan ulang"
+        if not camera_worker.power()[0]:
+            return jsonify(message="Nyalakan kamera sebelum menyambungkan ulang."), 409
+        schedule_camera_retry()
+    camera_worker.start()
     return jsonify({"status": "ok", "message": "Kamera akan dicoba kembali."})
+
+
+def schedule_camera_retry():
+    global camera_retry_requested, latest_frame, latest_clean_frame
+    camera_retry_requested = True
+    latest_frame = latest_clean_frame = None
+    system_state.update({"camera_status": "Mencari kamera", "camera_index": None,
+                         "camera_configured_stream": False, "last_frame_at": None})
+    camera_worker.clear_frame()
+
+
+@app.post("/api/camera/scan")
+def scan_cameras():
+    global camera_scan_requested
+    with state_lock:
+        if not camera_worker.power()[0]:
+            return jsonify(message="Nyalakan kamera sebelum mencari perangkat."), 409
+        if not system_state["camera_scanning"]:
+            camera_scan_requested = True
+            system_state["camera_scanning"] = True
+    camera_worker.start()
+    return jsonify(scanning=True), 202
+
+
+@app.get("/api/camera/devices")
+def camera_devices():
+    with state_lock:
+        enabled, running = camera_worker.power()
+        return jsonify(indices=system_state["available_camera_indices"], selected=camera_preference,
+                       scanning=system_state["camera_scanning"], enabled=enabled, stopping=running and not enabled)
+
+
+@app.post("/api/camera/power")
+def camera_power():
+    global camera_scan_requested
+    data = request.get_json(silent=True)
+    enabled = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(enabled, bool):
+        return jsonify(message="Pilih nyalakan atau matikan kamera."), 400
+    with state_lock:
+        if enabled != camera_worker.power()[0]:
+            camera_worker.set_enabled(enabled)
+            schedule_camera_retry()
+            camera_scan_requested = False
+            system_state.update(camera_scanning=False, available_camera_indices=[], person_count=0, dark_frame=False)
+            if not enabled:
+                system_state["camera_status"] = "Kamera mati"
+    if enabled:
+        camera_worker.start()
+    return jsonify(enabled=enabled)
+
+
+@app.post("/api/camera/source")
+def set_camera_source():
+    global camera_preference
+    try:
+        selection = validate_camera(request.get_json(silent=True))
+    except ValueError as error:
+        return jsonify(message=str(error)), 400
+    with settings_lock:
+        try:
+            settings_store.save("camera", selection)
+        except Exception:
+            app.logger.exception("Cannot persist camera settings")
+            return jsonify(message="Pilihan kamera gagal disimpan. Coba lagi."), 503
+        with state_lock:
+            camera_preference = selection["index"]
+            system_state["camera_preference"] = camera_preference
+            schedule_camera_retry()
+    camera_worker.start()
+    return jsonify(selection)
 
 
 @app.route("/api/detection/settings", methods=["POST"])
@@ -799,14 +906,26 @@ def set_detection_settings():
 
 @app.route("/api/evaluation")
 def evaluation_summary():
-    summary = db_read("""SELECT COUNT(*) AS reviewed,
-        SUM(CASE WHEN actual_count = predicted_count THEN 1 ELSE 0 END) AS exact_matches
-        FROM evaluation_samples WHERE actual_count IS NOT NULL""")[0]
+    summary = db_read("""SELECT
+        SUM(CASE WHEN actual_count IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
+        SUM(CASE WHEN actual_count IS NULL THEN 1 ELSE 0 END) AS pending
+        FROM evaluation_samples""")[0]
     reviewed = int(summary["reviewed"] or 0)
-    matches = int(summary["exact_matches"] or 0)
-    rows = db_read("""SELECT id,captured_at,predicted_count,confidence,activity,objects_json,
-        image_file,actual_count,reviewed_at FROM evaluation_samples
-        ORDER BY CASE WHEN actual_count IS NULL THEN 0 ELSE 1 END, id DESC LIMIT 25""")
+    pending = int(summary["pending"] or 0)
+    status = "all" if request.args.get("status") == "all" else "pending"
+    try:
+        per_page = min(max(int(request.args.get("per_page", 10)), 1), 50)
+        page = max(int(request.args.get("page", 1)), 1)
+    except ValueError:
+        per_page, page = 10, 1
+    total = reviewed + pending if status == "all" else pending
+    pages = max((total + per_page - 1) // per_page, 1)
+    page = min(page, pages)
+    where = "" if status == "all" else "WHERE actual_count IS NULL"
+    rows = db_read(f"""SELECT id,captured_at,predicted_count,confidence,activity,objects_json,
+        image_file,actual_count,reviewed_at FROM evaluation_samples {where}
+        ORDER BY CASE WHEN actual_count IS NULL THEN 0 ELSE 1 END, id DESC LIMIT ? OFFSET ?""",
+        (per_page, (page - 1) * per_page))
     samples = []
     for row in rows:
         item = dict(row)
@@ -815,11 +934,13 @@ def evaluation_summary():
         samples.append(item)
     return jsonify({
         "reviewed_samples": reviewed,
-        "exact_count_matches": matches,
-        "count_accuracy_percent": round(matches * 100 / reviewed, 1) if reviewed else None,
-        "pending_count": sum(1 for row in samples if row["actual_count"] is None),
+        "pending_count": pending,
+        "status": status,
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pages": pages,
         "samples": samples,
-        "metric_note": "Akurasi hitung = sampel yang jumlah prediksinya sama dengan jumlah aktual / seluruh sampel yang sudah dikonfirmasi.",
     })
 
 
@@ -994,20 +1115,16 @@ def receive_scd40():
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return jsonify({"status": "error", "message": "Kirim co2_ppm, temperature_c, humidity_percent dengan angka valid."}), 400
-    sampled_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    db_write("INSERT INTO sensor_readings (timestamp,co2_ppm,temperature_c,humidity_percent,source) VALUES (?,?,?,?,?)",
-             (sampled_at, co2, temp, humidity, "scd40"))
-    with state_lock:
-        system_state.update({"co2_ppm": round(co2, 1), "temperature_c": round(temp, 1),
-                             "humidity_percent": round(humidity, 1), "sensor_status": "Data SCD40 diterima",
-                             "sensor_updated_at": datetime.now().astimezone().isoformat(timespec="seconds")})
+    reading = {"co2_ppm": co2, "temperature_c": temp, "humidity_percent": humidity}
+    sampled_at = persist_sensor_reading(reading, "HTTP")
+    update_sensor_state(system_state, state_lock, reading, sampled_at, "HTTP")
     return jsonify({"status": "ok"})
 
 
 @app.route("/api/snapshot", methods=["POST"])
 def take_snapshot():
     with state_lock:
-        frame = latest_frame.copy() if latest_frame is not None else None
+        frame = latest_frame.copy() if latest_frame is not None and not camera_retry_requested and camera_worker.power()[0] else None
         count = system_state["person_count"]
         confidence = system_state["person_confidence"] / 100
     if frame is None:
@@ -1018,7 +1135,7 @@ def take_snapshot():
 @app.route("/api/training/capture", methods=["POST"])
 def capture_training_image():
     with state_lock:
-        frame = latest_clean_frame.copy() if latest_clean_frame is not None else None
+        frame = latest_clean_frame.copy() if latest_clean_frame is not None and not camera_retry_requested and camera_worker.power()[0] else None
     if frame is None:
         return jsonify({"status": "error", "message": "Frame kamera belum tersedia."}), 503
     filename = f"capture_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
@@ -1059,10 +1176,25 @@ def training_sample_file(filename):
     return send_from_directory(DATASET_DIR, filename)
 
 
+def ensure_port_unused(port):
+    # Windows lets a second server bind a port Docker already publishes, so a bind test is not enough:
+    # probe for an existing listener instead and refuse to start next to it.
+    import socket
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                pass
+        except OSError:
+            continue
+        raise SystemExit(f"Port {port} sudah dipakai server lain (misalnya kontainer Docker smartoffice-backend "
+                         f"atau app.py yang masih berjalan). Hentikan server itu dulu, lalu jalankan ulang.")
+
+
 if __name__ == "__main__":
-    print("Server Smart Office berjalan di http://127.0.0.1:5000")
+    ensure_port_unused(5000)
+    print("Server VisiAir berjalan di http://127.0.0.1:5000")
     camera_worker.start()
     if AUDIO_AVAILABLE:
         threading.Thread(target=audio_listener_thread, daemon=True, name="audio-monitor").start()
-    start_mqtt_listener(db_write=db_write, state_lock=state_lock, system_state=system_state)
+    start_mqtt_listener(store_reading=persist_sensor_reading, state_lock=state_lock, system_state=system_state)
     app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
