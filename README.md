@@ -1,16 +1,23 @@
-# Smart Office YOLOv11
+# VisiAir
 
 Dashboard web untuk pemantauan ruang kerja menggunakan Python, Flask, OpenCV, dan YOLOv11. Aplikasi menampilkan video kamera langsung, deteksi penghuni dan objek meja, status aktivitas, serta pencatatan data untuk evaluasi. Sensor SCD40 melalui ESP32 dapat mengirim data kualitas udara ke server.
 
-Frontend tersedia di `frontend/`: **Next.js App Router + React + TypeScript**, dengan login admin serta lima halaman Monitoring, Dataset sensor, Dataset kamera, Model, dan Pengaturan. Backend tersedia di `backend/`: **Python + Flask + OpenCV + YOLOv11**, mengelola perangkat, inference, database (**PostgreSQL** atau fallback **SQLite**), sesi admin, dan seluruh API. Port `5000` hanya melayani backend API dan mengembalikan status JSON pada `/` serta `/api/health` (tidak lagi me-redirect ke port `3000`).
+Frontend Next.js tersedia di `frontend/`, dengan monitoring, dataset sensor dan kamera, model, pendaftaran pengguna, serta pengaturan. Backend Flask di `backend/` mengelola perangkat, model YOLOv11, autentikasi, dan data di PostgreSQL atau SQLite. Status layanan tersedia di `http://127.0.0.1:5000/api/health`.
 
-Beranda **http://127.0.0.1:3000/** kini berupa landing page SaaS dengan kartu kaca, hero pratinjau, fitur, alur data, pricing, dan tautan login. Pratinjau publik/login diberi label ilustrasi. Dashboard admin menggunakan grafik riwayat sensor asli. Harga belum ditetapkan dan pembayaran belum diaktifkan; tema yang sama berlaku pada semua halaman.
+Beranda dan halaman login memuat grafik interaktif berlabel ilustrasi. Pengguna dapat mendaftar di `/register` dan memeriksa persetujuan di `/account`. Admin membuka **User Management** di `/users`.
+
+## Kontrol dan ringkasan ruang
+
+- Kamera mulai dalam keadaan mati. Admin menyalakan atau melepas webcam dari panel kamera. Menjeda pratinjau hanya menjeda video di browser. Untuk instalasi yang membutuhkan kamera aktif saat startup, atur `SMARTOFFICE_CAMERA_AUTOSTART=1`.
+- Monitoring menampilkan pembacaan terakhir, puncak dan waktu puncak 24 jam, serta perkiraan 15 menit dari tren pembacaan per menit dalam 30 menit terakhir. Perkiraan perlu sedikitnya enam kelompok bacaan per menit, tanpa jeda melebihi lima menit. Data kedaluwarsa menunda perkiraan.
+- Admin dapat mengubah ambang CO₂ dan suhu pada panel peringatan. Level terukur Bahaya perlu tiga kelompok pembacaan per menit berturut-turut di atas ambang untuk metrik yang sama. Level perkiraan ditampilkan terpisah. Okupansi dan kejadian masuk zona adalah konteks dari kamera. Aliran udara perlu pengukuran tersendiri.
+- **User Management** menampilkan 100 tindakan administrator terbaru pada akun pengguna. Pencatatan dimulai saat versi ini dijalankan.
 
 ## Menjalankan frontend baru
 
 Peta struktur kode tersedia melalui [Graphify khusus proyek](docs/GRAPHIFY.md), termasuk cara query dan memperbarui grafik selama pengembangan.
 
-Rancangan sebelum implementasi: [Google SSO, pendaftaran pengguna, dan persetujuan admin](docs/AUTH_SSO_REGISTRATION.md), mencakup arsitektur, struktur modul/database, kontrak API, dan tahapan migrasi.
+Lihat [panduan autentikasi](docs/AUTH.md) untuk peran pengguna, persetujuan pendaftaran, dan konfigurasi Google.
 
 Kebutuhan tambahan: Node.js 22.20+ dengan npm. Python memakai dependensi di `backend/requirements.txt`.
 
@@ -56,7 +63,7 @@ docker compose up -d --build
 
 Saat container menyala pertama kali, `backend/scripts/docker_bootstrap.py` otomatis:
 1. Menunggu container PostgreSQL siap (`smartoffice-postgres`),
-2. Membuat seluruh 11 tabel database (termasuk `runtime_settings` dan tabel autentikasi),
+2. Menginisialisasi tabel perangkat, pengaturan, dan autentikasi,
 3. Mengisi data awal contoh hanya jika `SMARTOFFICE_AUTO_SEED=1` disetel di `.env` (default `0` agar data uji coba tidak masuk ke dataset SCD40 asli), dan
 4. Membuat akun admin awal jika `SMARTOFFICE_ADMIN_PASSWORD` (12–128 karakter) disetel di `.env`. Jika belum disetel, buat akun secara interaktif setelah container menyala dengan:
    ```powershell
@@ -64,10 +71,12 @@ Saat container menyala pertama kali, `backend/scripts/docker_bootstrap.py` otoma
    ```
 
 Akses layanan Docker:
-- **Frontend Web & Login**: `http://localhost:3000/login`
-- **Backend Health JSON**: `http://localhost:5000/api/health`
+- **Frontend Web & Login**: `http://localhost:3001/login`
+- **Backend Health JSON**: `http://localhost:5001/api/health`
 - **MQTT Broker (ESP32-S3)**: Port `1883` (topic `smartoffice/scd40/telemetry`)
 - **Database PostgreSQL (DBeaver)**: Host `127.0.0.1`, Port `5433`, Database `smartoffice`, User `postgres`, Password `postgres` (atau sesuai `POSTGRES_PASSWORD` di `.env`)
+
+Docker memakai port host 3001/5001 (ubah lewat `FRONTEND_HOST_PORT` dan `BACKEND_HOST_PORT`) dan database PostgreSQL sendiri. Server lokal (`npm run dev` atau `python app.py`) tetap di 3000/5000 dengan SQLite, jadi akun dan sampel di kedua lingkungan berbeda. Backend lokal dan launcher menolak start bila port 3000/5000 sudah dipakai server lain.
 
 ### Menjalankan Secara Lokal Tanpa Docker (2 Service Terpisah atau Gabungan)
 
@@ -140,7 +149,7 @@ pip install -r backend/requirements.txt
 python backend/app.py
 ```
 
-Kamera harus dapat diakses oleh komputer yang menjalankan Flask. Tutup aplikasi lain yang sedang memakai kamera jika kamera tidak terdeteksi. Model bawaan adalah `yolo11n.pt`; model hasil training `best_smartoffice.pt` dapat dipilih dengan variabel lingkungan `SMARTOFFICE_MODEL` sebelum menjalankan aplikasi. Sumber kamera khusus (index atau URL RTSP/HTTP) dapat diatur lewat `SMARTOFFICE_CAMERA_SOURCE`.
+Kamera harus dapat diakses oleh proses Flask. Pada panel kamera, **Otomatis** memilih sumber yang bisa membaca frame. Gunakan **Cari kamera**, pilih perangkat, lalu tekan **Gunakan kamera** untuk menyimpan pilihan. Pada Docker Desktop Windows, gunakan backend Windows untuk webcam yang terhubung ke komputer atau konfigurasi kamera jaringan dengan `SMARTOFFICE_CAMERA_SOURCE`. Docker pada Linux dapat memakai perangkat `/dev/video*` yang dipetakan ke container. Model bawaan `yolo11n.pt` dapat diganti melalui `SMARTOFFICE_MODEL`.
 
 ## Menghubungkan ESP32 + SCD40 (opsional)
 
