@@ -60,7 +60,7 @@ Langkah dari folder root SmartOfficeYOLOV11:
 
 4. Buat akun admin (simpan username & password 12-128 karakter):
    python backend/manage_admin.py
-   Atau klik dua kali file: setup_admin.bat
+   (Dengan Docker: docker compose exec backend python manage_admin.py)
 
    Catatan: Jika Anda mengatur DATABASE_URL ke PostgreSQL di
    backend/.env, lakukan Langkah 4 (Setup PostgreSQL) terlebih dahulu
@@ -225,12 +225,10 @@ Cara 2 - Dua Terminal Terpisah (lebih mudah melihat log masing-masing):
 - Terminal 1 (Backend Port 5000):
   cd backend
   ..\.venv\Scripts\python.exe app.py
-  (Atau gunakan script: backend\run_backend.bat atau run_windows.bat)
 
 - Terminal 2 (Frontend Port 3000):
   cd frontend
   npm run dev:web:compat
-  (Atau gunakan script: frontend\run_frontend.bat atau run_frontend.bat)
 
 Verifikasi:
 - Backend Health : http://127.0.0.1:5000/api/health
