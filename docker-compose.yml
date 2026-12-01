@@ -33,13 +33,9 @@ services:
     networks:
       - smartoffice-net
 
-  # Backend di dalam Docker bersifat opsional (profil "docker-backend"). Bawaannya backend Flask
-  # berjalan langsung di Windows (run_windows.bat) karena Docker Desktop di Windows tidak bisa
-  # mengakses webcam dan mikrofon laptop. Backend Windows memakai PostgreSQL di atas lewat
-  # DATABASE_URL di backend/.env. Jalankan versi Docker penuh dengan:
-  #   docker compose --profile docker-backend up -d   (dan SMARTOFFICE_API_URL=http://backend:5000 di .env)
+  # Catatan: Docker Desktop di Windows tidak bisa mengakses webcam dan mikrofon laptop.
+  # Pakai kamera jaringan lewat SMARTOFFICE_CAMERA_SOURCE (RTSP/HTTP) bila perlu deteksi kamera.
   backend:
-    profiles: ["docker-backend"]
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -66,6 +62,9 @@ services:
       SMARTOFFICE_ADMIN_PASSWORD: ${SMARTOFFICE_ADMIN_PASSWORD:-}
       SMARTOFFICE_CAMERA_SOURCE: ${SMARTOFFICE_CAMERA_SOURCE:-}
       SMARTOFFICE_CAMERA_AUTOSTART: ${SMARTOFFICE_CAMERA_AUTOSTART:-0}
+    # Lets the container reach scripts/webcam_bridge.py on the host (Docker Desktop adds it already; Linux needs this line).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "5000:5000"
     volumes:
@@ -86,14 +85,14 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        SMARTOFFICE_API_URL: ${SMARTOFFICE_API_URL:-http://host.docker.internal:5000}
+        SMARTOFFICE_API_URL: http://backend:5000
     container_name: smartoffice-frontend
     restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
     environment:
-      # Bawaan: backend Flask di Windows (host). Untuk backend Docker isi http://backend:5000.
-      SMARTOFFICE_API_URL: ${SMARTOFFICE_API_URL:-http://host.docker.internal:5000}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      SMARTOFFICE_API_URL: http://backend:5000
     ports:
       - "3000:3000"
     networks:
