@@ -6,3 +6,4 @@ sounddevice
 psycopg2-binary
 python-dotenv
 paho-mqtt
+google-auth[requests]
