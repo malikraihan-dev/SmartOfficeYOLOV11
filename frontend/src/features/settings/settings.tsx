@@ -11,7 +11,7 @@ import type { AudioEvaluation, OfficeStatus, Zone } from "@/lib/types";
 
 export function SettingsPage() {
   const { data, error, refresh } = useOffice();
-  return <><PageHeader eyebrow="PUSAT KENDALI / PENGATURAN" title="Pengaturan ruang kerja" description="Sesuaikan deteksi, zona kerja, koneksi perangkat, dan audio." /><ConnectionNotice error={error} retry={refresh} />
+  return <><PageHeader icon={<Settings2 size={21} />} title="Pengaturan ruang kerja" description="Sesuaikan deteksi, zona kerja, koneksi perangkat, dan audio." /><ConnectionNotice error={error} retry={refresh} />
     <div className="two-columns"><DetectionSettings status={data} unavailable={!!error} refresh={refresh} /><div className="stack"><Panel title="Koneksi sensor" description="SCD40 melalui ESP32" action={<Radio size={20} aria-hidden="true" />}><div className="source-row"><div><strong>Sensor ruangan</strong><small>{timestamp(data?.sensor_updated_at, true)}</small></div><Badge tone={sensorState(data, !!data && !error) === "LIVE" ? "green" : "amber"}>{sensorState(data, !!data && !error)}</Badge></div><p className="muted">ESP32 dan server harus berada di jaringan yang sama. Ganti IP pada firmware dengan alamat komputer Python.</p><label className="code-label">Endpoint pada server Python</label><code className="endpoint">POST http://&lt;IP-server&gt;:5000/api/scd40</code><pre className="payload">{`{\n  "co2_ppm": 720,\n  "temperature_c": 25.4,\n  "humidity_percent": 52.3\n}`}</pre><p className="subtle-note">Satu sensor / satu ruangan. Autentikasi perangkat belum tersedia pada prototipe lokal.</p></Panel><AudioSettings status={data} unavailable={!!error} refresh={refresh} /></div></div>
     <AudioReview /><DataManagement refresh={refresh} />
   </>;

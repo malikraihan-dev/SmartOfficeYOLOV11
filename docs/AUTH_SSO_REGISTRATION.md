@@ -1,6 +1,6 @@
 # Rancangan Google SSO dan pendaftaran pengguna
 
-Tanggal: 11 November 2026. Status: **rancangan sebelum implementasi**.
+Tanggal: 11 November 2026. Status: **arsip rancangan**. Alur yang aktif dan cara menyiapkan Google tersedia di [panduan autentikasi](AUTH.md).
 
 Keputusan pengguna: dokumentasikan arsitektur dan alur di folder `docs`; semua pengguna baru **menunggu persetujuan admin**. Dokumen ini tidak mengaktifkan SSO, membuat akun Google Cloud, mengubah database, atau mengganti login yang sedang berjalan. Perincian teknis berikut merupakan usulan implementasi.
 

@@ -55,3 +55,18 @@ test("busy port is rejected without stopping its owner", async t => {
   await assert.rejects(ensurePortFree(server.address().port), /sedang dipakai/);
   assert.equal(server.listening, true);
 });
+
+test("a server published on every interface (like Docker) is detected as a conflict", async t => {
+  const server = createServer();
+  await new Promise(resolveListen => server.listen({ host: "0.0.0.0", port: 0 }, resolveListen));
+  t.after(() => new Promise(resolveClose => server.close(resolveClose)));
+  await assert.rejects(ensurePortFree(server.address().port), /sedang dipakai/);
+});
+
+test("a free port passes the check", async () => {
+  const probe = createServer();
+  await new Promise(resolveListen => probe.listen({ host: "127.0.0.1", port: 0 }, resolveListen));
+  const { port } = probe.address();
+  await new Promise(resolveClose => probe.close(resolveClose));
+  await ensurePortFree(port);
+});

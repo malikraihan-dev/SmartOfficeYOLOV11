@@ -208,13 +208,16 @@ def seed_minimal_data(dsn: str) -> None:
     try:
         with db:
             db.executescript(POSTGRES_SCHEMA_SQL)
+            db.execute('CREATE TABLE IF NOT EXISTS sensor_seed_examples (timestamp TEXT PRIMARY KEY)')
             for idx in range(5):
                 ts = (now - timedelta(minutes=(4 - idx))).isoformat(timespec="microseconds")
-                db.execute(
+                inserted = db.execute(
                     "INSERT INTO sensor_readings (timestamp, co2_ppm, temperature_c, humidity_percent, source) "
-                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (timestamp) DO NOTHING",
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (timestamp) DO NOTHING RETURNING timestamp",
                     (ts, 680.0 + idx * 15.0, round(24.8 + idx * 0.2, 1), round(51.0 + idx * 0.5, 1), "scd40"),
-                )
+                ).fetchone()
+                if inserted:
+                    db.execute('INSERT INTO sensor_seed_examples VALUES (?) ON CONFLICT DO NOTHING', (ts,))
             local_ts = now.astimezone().isoformat(timespec="seconds")
             db.execute(
                 "INSERT INTO occupancy_samples (sampled_at, session_id, person_count, mean_confidence, activity, camera_fps, inference_ms) "

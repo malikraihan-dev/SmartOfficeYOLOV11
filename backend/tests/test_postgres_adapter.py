@@ -132,14 +132,17 @@ class PostgresAdapterTests(unittest.TestCase):
         written = []
         state = {}
         lock = threading.Lock()
+        def store_reading(reading, transport):
+            written.append((reading, transport))
+            return "2026-11-30T03:00:00+00:00"
         reading = process_mqtt_scd40_message(
             b'{"co2_ppm":712,"temperature_c":25.3,"humidity_percent":54.1,"source":"scd40"}',
-            db_write=lambda sql, params: written.append((sql, params)),
+            store_reading=store_reading,
             state_lock=lock,
             system_state=state,
         )
         self.assertEqual(reading["co2_ppm"], 712.0)
-        self.assertEqual(len(written), 1)
+        self.assertEqual(written, [(reading, "MQTT")])
         self.assertEqual(state["sensor_status"], "Data SCD40 diterima")
         self.assertEqual(state["co2_ppm"], 712.0)
 

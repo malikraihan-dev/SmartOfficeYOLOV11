@@ -17,7 +17,7 @@ class AdminAuthTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.app.config.update(TESTING=True, ADMIN_WEB_ORIGINS=['http://127.0.0.1:3000'])
         register_admin_auth(self.app, self.store)
-        for route in ['/api/status', '/api/sensors/export', '/video_feed', '/snapshots/test.jpg', '/training_data/test.jpg']:
+        for route in ['/api/status', '/api/member/status', '/api/sensors/dataset', '/api/sensors/export', '/video_feed', '/snapshots/test.jpg', '/training_data/test.jpg']:
             self.app.add_url_rule(route, route, lambda: jsonify(ok=True))
         self.app.add_url_rule('/api/data/clear', 'clear', lambda: jsonify(ok=True), methods=['POST'])
         self.app.add_url_rule('/api/scd40', 'scd40', lambda: jsonify(ok=True), methods=['POST'])
@@ -107,6 +107,74 @@ class AdminAuthTests(unittest.TestCase):
         with patch.dict('os.environ', {'SMARTOFFICE_DEVICE_TOKEN': 'device-test-only'}):
             self.assertEqual(self.client.post('/api/scd40').status_code, 401)
             self.assertEqual(self.client.post('/api/scd40', headers={'X-Device-Token': 'device-test-only'}).status_code, 200)
+
+    def test_self_registration_requires_admin_approval_and_limits_active_member(self):
+        member = self.app.test_client()
+        registration = {'name': 'Member Demo', 'email': ' Member@example.com ',
+                        'password': 'long-member-password', 'role': 'admin', 'status': 'active'}
+        self.assertEqual(member.post('/api/auth/register', json=registration).status_code, 403)
+        self.assertEqual(member.post('/api/auth/register', json=registration, headers=self.headers).status_code, 202)
+        self.assertEqual(member.post('/api/auth/register', json={**registration, 'password': 'other-password'},
+                                     headers=self.headers).status_code, 202)
+        login = member.post('/api/auth/login', json={'username': 'MEMBER@example.com', 'password': registration['password']},
+                            headers=self.headers)
+        self.assertEqual(login.json['user']['role'], 'user')
+        self.assertEqual(login.json['user']['status'], 'pending')
+        self.assertEqual(member.get('/api/member/status').status_code, 403)
+        self.assertEqual(member.get('/api/auth/registrations').status_code, 403)
+
+        admin = self.login()
+        rows = self.client.get('/api/auth/registrations').json['rows']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['email_verified'], 0)
+        path = f"/api/auth/registrations/{rows[0]['id']}/decision"
+        admin_headers = {'X-CSRF-Token': admin.json['csrf_token']}
+        self.assertEqual(self.client.post(path, json={'status': 'active'}).status_code, 403)
+        self.assertEqual(member.post(path, json={'status': 'active'}, headers={'X-CSRF-Token': login.json['csrf_token']}).status_code, 403)
+        self.assertEqual(self.client.post(path, json={'status': 'active'}, headers=admin_headers).status_code, 200)
+        self.assertEqual(self.client.post(path, json={'status': 'rejected'}, headers=admin_headers).status_code, 409)
+        self.assertEqual(member.get('/api/auth/session').json['user']['status'], 'active')
+        self.assertEqual(member.get('/api/member/status').status_code, 200)
+        self.assertEqual(member.get('/api/sensors/dataset').status_code, 200)
+        for path in ['/api/status', '/api/sensors/export', '/video_feed', '/snapshots/test.jpg', '/training_data/test.jpg']:
+            self.assertEqual(member.get(path).status_code, 403, path)
+        self.assertEqual(member.post('/api/auth/logout', headers={'X-CSRF-Token': login.json['csrf_token']}).status_code, 200)
+        self.assertEqual(member.get('/api/member/status').status_code, 401)
+
+    def test_member_management_saves_changes_revokes_access_and_deletes_account(self):
+        admin = self.login()
+        headers = {'X-CSRF-Token': admin.json['csrf_token']}
+        fields = {'name': 'User Awal', 'email': 'member@example.com', 'password': 'long-member-password'}
+        self.assertEqual(self.client.post('/api/auth/users', json=fields).status_code, 403)
+        created = self.client.post('/api/auth/users', json=fields, headers=headers)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(self.client.post('/api/auth/users', json=fields, headers=headers).status_code, 409)
+        path = f"/api/auth/users/{created.json['id']}"
+        member = self.app.test_client()
+
+        def member_login(email, password):
+            return member.post('/api/auth/login', json={'username': email, 'password': password}, headers=self.headers)
+
+        existing = member_login(fields['email'], fields['password'])
+        self.assertEqual(existing.json['user']['status'], 'active')
+        self.assertEqual(member.delete(path, headers={'X-CSRF-Token': existing.json['csrf_token']}).status_code, 403)
+        changed = {'name': 'User Baru', 'email': 'new@example.com', 'password': 'new-member-password'}
+        self.assertEqual(self.client.patch(path, json=changed, headers=headers).status_code, 200)
+        self.assertFalse(member.get('/api/auth/session').json['authenticated'])
+        self.assertEqual(member_login(changed['email'], changed['password']).json['user']['username'], changed['name'])
+        self.assertEqual(self.client.post(path + '/block', json={'blocked': True}, headers=headers).status_code, 200)
+        self.assertFalse(member.get('/api/auth/session').json['authenticated'])
+        self.assertEqual(member_login(changed['email'], changed['password']).status_code, 403)
+        self.assertEqual(self.client.get('/api/auth/users').json['rows'][0]['status'], 'blocked')
+        self.assertEqual(self.client.post(path + '/block', json={'blocked': False}, headers=headers).status_code, 200)
+        self.assertEqual(member_login(changed['email'], changed['password']).json['user']['status'], 'active')
+        self.assertEqual(self.client.delete(path, headers=headers).status_code, 200)
+        self.assertFalse(member.get('/api/auth/session').json['authenticated'])
+        self.assertEqual(self.client.get('/api/auth/users').json['rows'], [])
+        audit = self.client.get('/api/auth/users/audit').json['rows']
+        self.assertEqual([row['action'] for row in audit], ['delete', 'unblock', 'block', 'edit', 'create'])
+        self.assertEqual(audit[0]['member_name'], changed['name'])
+        self.assertEqual(audit[0]['actor'], 'admin')
 
 
 if __name__ == '__main__':

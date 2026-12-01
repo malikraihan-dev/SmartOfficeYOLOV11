@@ -6,7 +6,7 @@ from admin_auth import AdminStore
 
 
 def main():
-    print('Smart Office — siapkan akun admin lokal')
+    print('VisiAir — siapkan akun admin lokal')
     username = input('Nama pengguna [admin]: ').strip() or 'admin'
     password = getpass.getpass('Kata sandi (12–128 karakter): ')
     confirmation = getpass.getpass('Ulangi kata sandi: ')

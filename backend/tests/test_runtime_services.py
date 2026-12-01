@@ -3,16 +3,55 @@ import threading
 import time
 import unittest
 import ast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from flask import Flask, request, jsonify
 from pathlib import Path
 
 from camera_worker import CameraWorker
+from camera_sources import camera_candidates, scan_local_cameras
 from database import Database
-from settings_store import SettingsStore, validate_detection, validate_audio
+from settings_store import SettingsStore, validate_camera, validate_detection, validate_audio
 
 
 class RuntimeServicesTests(unittest.TestCase):
+    def test_camera_scan_keeps_active_capture_and_filters_unreadable_devices(self):
+        other_camera = Mock()
+        with patch('camera_sources.local_camera_indices', return_value=[0, 1, 2]), \
+             patch('camera_sources.open_camera', side_effect=[(other_camera, object()), (None, None)]) as open_camera:
+            self.assertEqual(camera_candidates(None, ''), [0, 1, 2])
+            self.assertEqual(camera_candidates(2, ''), [2])
+            self.assertEqual(scan_local_cameras(0), [0, 1])
+            self.assertEqual([call.args for call in open_camera.call_args_list], [(1,), (2,)])
+        other_camera.release.assert_called_once()
+
+    def test_camera_choice_persists_and_reconnect_discards_previous_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Flask(__name__)
+            store = SettingsStore(Path(directory) / 'test.db')
+            worker = Mock()
+            worker.power.return_value = (True, True)
+            state = {'camera_index': 0, 'available_camera_indices': [0, 1], 'camera_scanning': False}
+            namespace = dict(app=app, request=request, jsonify=jsonify, settings_store=store,
+                             settings_lock=threading.Lock(), state_lock=threading.Lock(), system_state=state,
+                             validate_camera=validate_camera, camera_worker=worker, camera_preference=None,
+                             latest_frame=object(), latest_clean_frame=object())
+            tree = ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8'))
+            names = {'schedule_camera_retry', 'set_camera_source', 'camera_devices', 'scan_cameras'}
+            nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), 'camera_routes', 'exec'), namespace)
+            client = app.test_client()
+            self.assertEqual(client.post('/api/camera/source', json={'index': True}).status_code, 400)
+            self.assertEqual(client.post('/api/camera/source', json={'index': 1}).status_code, 200)
+            self.assertEqual(store.load('camera', {}), {'index': 1})
+            self.assertIsNone(namespace['latest_clean_frame'])
+            self.assertIsNone(namespace['latest_frame'])
+            worker.clear_frame.assert_called_once()
+            self.assertEqual(client.get('/api/camera/devices').json['selected'], 1)
+            self.assertEqual(client.post('/api/camera/scan').status_code, 202)
+            self.assertTrue(client.get('/api/camera/devices').json['scanning'])
+            self.assertEqual(client.post('/api/camera/source', json={'index': None}).status_code, 200)
+            self.assertEqual(store.load('camera', {}), {'index': None})
+
     def test_actual_settings_routes_persist_and_keep_state_on_write_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Flask(__name__)
@@ -67,6 +106,34 @@ class RuntimeServicesTests(unittest.TestCase):
             worker.stop()
         self.assertTrue(closed.is_set())
         self.assertFalse(worker.thread.is_alive())
+
+    def test_camera_power_off_closes_capture_and_ends_active_stream(self):
+        opened, released = threading.Event(), threading.Event()
+
+        def frames():
+            opened.set()
+            try:
+                while True:
+                    yield b'frame'
+                    time.sleep(.01)
+            finally:
+                released.set()
+
+        worker = CameraWorker(frames, enabled=False)
+        try:
+            worker.start()
+            self.assertFalse(opened.wait(.05))
+            self.assertEqual(list(worker.subscribe()), [])
+            worker.set_enabled(True)
+            stream = worker.subscribe()
+            self.assertEqual(next(stream), b'frame')
+            worker.set_enabled(False)
+            self.assertEqual(list(stream), [])
+            self.assertTrue(released.wait(2))
+            self.assertFalse(worker.power()[0])
+            self.assertIsNone(worker.frame)
+        finally:
+            worker.stop()
 
     def test_settings_survive_new_instance_and_invalid_values_do_not_replace_saved(self):
         with tempfile.TemporaryDirectory() as directory:

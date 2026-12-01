@@ -1,7 +1,6 @@
 """MQTT subscriber worker for receiving SCD40 telemetry from ESP32 via Mosquitto."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hmac
 import json
 import os
@@ -10,6 +9,7 @@ import time
 from typing import Any, Callable
 
 from database import load_backend_env
+from room_history import update_sensor_state
 
 try:
     import paho.mqtt.client as mqtt
@@ -102,33 +102,20 @@ def parse_and_validate_scd40_payload(
 
 def process_mqtt_scd40_message(
     raw_payload: str | bytes | dict[str, Any],
-    db_write: Callable[[str, tuple[Any, ...]], Any],
+    store_reading: Callable[[dict[str, Any], str], str],
     state_lock: threading.Lock,
     system_state: dict[str, Any],
     expected_device_token: str = "",
 ) -> dict[str, Any]:
     """Validate an incoming MQTT payload, persist to sensor_readings, and update system_state."""
     reading = parse_and_validate_scd40_payload(raw_payload, expected_device_token=expected_device_token)
-    sampled_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    db_write(
-        "INSERT INTO sensor_readings (timestamp,co2_ppm,temperature_c,humidity_percent,source) VALUES (?,?,?,?,?)",
-        (sampled_at, reading["co2_ppm"], reading["temperature_c"], reading["humidity_percent"], "scd40"),
-    )
-    now_local = datetime.now().astimezone().isoformat(timespec="seconds")
-    with state_lock:
-        system_state.update({
-            "co2_ppm": round(reading["co2_ppm"], 1),
-            "temperature_c": round(reading["temperature_c"], 1),
-            "humidity_percent": round(reading["humidity_percent"], 1),
-            "sensor_status": "Data SCD40 diterima",
-            "sensor_updated_at": now_local,
-            "mqtt_last_message_at": now_local,
-        })
+    sampled_at = store_reading(reading, "MQTT")
+    update_sensor_state(system_state, state_lock, reading, sampled_at, "MQTT")
     return reading
 
 
 def start_mqtt_listener(
-    db_write: Callable[[str, tuple[Any, ...]], Any],
+    store_reading: Callable[[dict[str, Any], str], str],
     state_lock: threading.Lock,
     system_state: dict[str, Any],
 ) -> threading.Thread | None:
@@ -173,7 +160,7 @@ def start_mqtt_listener(
             try:
                 reading = process_mqtt_scd40_message(
                     msg.payload,
-                    db_write=db_write,
+                    store_reading=store_reading,
                     state_lock=state_lock,
                     system_state=system_state,
                     expected_device_token=cfg["device_token"],

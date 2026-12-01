@@ -350,11 +350,13 @@ class Database:
 
     def initialize(self) -> None:
         from sensor_dataset import init_sensor_schema
+        from room_history import init_room_history_schema
 
         db = self.connect()
         try:
             db.execute("PRAGMA journal_mode=WAL")
             init_sensor_schema(db)
+            init_room_history_schema(db)
             db.execute("""CREATE TABLE IF NOT EXISTS evaluation_samples (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 captured_at TEXT NOT NULL,

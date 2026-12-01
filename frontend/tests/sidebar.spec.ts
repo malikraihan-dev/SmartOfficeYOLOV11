@@ -18,7 +18,7 @@ test("approaching the rail expands it; leaving closes without moving content", a
   expect(after?.x).toBe(before?.x);
   await page.mouse.move(40, 250);
   await expect(sidebar.locator(".nav-copy").first()).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: "../../docs/screenshots/sidebar-expanded.png" });
+  await page.screenshot({ path: test.info().outputPath("sidebar-expanded.png") });
   await expect(sidebar).toHaveAttribute("data-expanded", "true");
   await page.mouse.move(700, 300);
   await expect(sidebar).toHaveAttribute("data-expanded", "false");

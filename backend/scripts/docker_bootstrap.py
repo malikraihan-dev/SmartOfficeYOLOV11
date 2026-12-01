@@ -1,7 +1,7 @@
 """Bootstrap script executed on Backend container startup.
 
 1. Waits for PostgreSQL to accept connections.
-2. Initializes all 11 Smart Office, Settings & Admin Auth tables.
+2. Initializes the device, settings and authentication schemas.
 3. Optionally seeds minimal sample telemetry if sensor_readings is empty and SMARTOFFICE_AUTO_SEED=1.
 4. Creates initial admin account if admins table is empty and SMARTOFFICE_ADMIN_PASSWORD is set.
 """
