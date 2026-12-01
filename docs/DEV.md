@@ -6,7 +6,7 @@ Setup satu kali: pasang dependensi Python (`python -m pip install -r backend/req
 
 Python dipilih dari `SMARTOFFICE_PYTHON`, virtual environment aktif, `.venv` proyek, atau `python` di PATH. Interpreter khusus harus berupa executable/path, tanpa argumen shell. Backend dijalankan dengan working directory `backend/` agar model, database, dan aset memakai lokasi yang benar.
 
-`npm run dev -- --port 3001` memilih port frontend lain dan menyesuaikan origin login Python. Port backend tetap 5000. Launcher selalu memakai API lokal, termasuk ketika `.env.local` menunjuk backend lain. Untuk backend yang sudah berjalan atau backend eksternal, gunakan `npm run dev:web` atau `npm run dev:web:compat` dari `frontend`. `run_frontend.bat` memakai jalur frontend saja. Produksi tetap memakai build/start dan backend terkelola terpisah.
+`npm run dev -- --port 3001` memilih port frontend lain dan menyesuaikan origin login Python. Port backend tetap 5000. Launcher selalu memakai API lokal, termasuk ketika `.env.local` menunjuk backend lain. Untuk backend yang sudah berjalan atau backend eksternal, gunakan `npm run dev:web` atau `npm run dev:web:compat` dari `frontend`. Produksi tetap memakai build/start dan backend terkelola terpisah.
 
 Ctrl+C menghentikan layanan yang dibuat launcher beserta turunannya. Jika salah satu layanan gagal, layanan lainnya ikut dihentikan dan launcher mengembalikan status gagal. Sebelum startup, kedua port diperiksa. Server lama atau proses lain tidak dihentikan otomatis; hentikan server lama lewat terminalnya sebelum memakai launcher. Layanan tidak memakai autorestart; setelah mengubah backend Python, hentikan dan jalankan kembali launcher.
 

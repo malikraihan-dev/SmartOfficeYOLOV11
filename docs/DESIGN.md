@@ -4,26 +4,26 @@
 
 | Halaman | Isi utama |
 | --- | --- |
-| Beranda publik | Hero SaaS, pratinjau demo berlabel, fitur, alur data, pricing belum ditetapkan, dan CTA login |
-| Login admin | Form login nyata, bantuan setup akun, dan pratinjau produk ilustratif |
+| Beranda publik | Pratinjau interaktif berlabel ilustrasi, fitur, alur perangkat, serta tautan masuk dan daftar |
+| Masuk dan daftar | Email dan kata sandi, nama pengguna admin, serta Google jika dikonfigurasi. Halaman masuk menampilkan pratinjau dasbor |
+| Status akun | Status persetujuan dan tombol periksa ulang |
+| User Management | Pencarian dan filter akun, persetujuan, edit, tambah, blokir, buka blokir, dan hapus |
 | Monitoring | Kamera, okupansi, suhu/CO₂/kelembapan, status sumber, waktu pembaruan |
 | Dataset sensor | Jumlah baris, periode data, tabel, unduhan asli/dummy, panduan Colab |
 | Dataset kamera | Foto, anotasi, evaluasi deteksi dan ekspor |
 | Model | Jenis model, versi, sumber training, horizon dan metrik; aktivasi setelah validasi |
 | Pengaturan | Koneksi perangkat, zona kerja, ambang dan konfigurasi |
 
-Frontend: `/` (landing publik), `/login`, `/monitoring`, `/datasets/sensors`, `/datasets/vision`, `/models`, dan `/settings` pada port 3000. Dashboard Flask lama telah dihapus; route root Flask mengarahkan ke login Next.js.
+Frontend berjalan pada port 3000. Backend Flask menyediakan status layanan di `/api/health` pada port 5000.
 
-Implementasi memakai sistem SaaS glassmorphism yang konsisten pada beranda, login, dan seluruh halaman admin. Token dasar berada di `frontend/src/styles/tokens.css`, aturan layout di `console.css`, dan tema SaaS di `saas.css`. Ikon garis Lucide dan angka tabular digunakan bersama. Route/root layout memakai Server Component; polling dan kontrol memakai Client Component per fitur. Menu ponsel mendukung Escape, focus trap, dan pengembalian fokus. Tombol hapus tetap memakai konfirmasi ketik HAPUS.
+VisiAir memakai logo gelombang nadi, ikon garis Lucide, permukaan solid, dan angka tabular. `frontend/src/styles/visiair.css` mengatur identitas visual, halaman publik, dan halaman akun. Layout dan komponen bersama mengatur kartu, tabel, dan navigasi dasbor. Menu ponsel mendukung Escape, focus trap, dan pengembalian fokus. Tombol hapus memakai konfirmasi ketik HAPUS.
 
-Sidebar desktop tetap ringkas 84 px dan terbuka 268 px saat kursor mendekati tepi, menutup setelah jeda 240 ms saat menjauh tanpa menggeser konten. Login memakai dua panel desktop, satu kolom ponsel, field berlabel, tampil/sembunyikan sandi, loading dan pesan error berfokus. Topbar menampilkan akun admin dan tombol keluar.
+Sidebar desktop tetap ringkas 84 px dan terbuka 268 px saat kursor mendekati tepi. Login memakai dua panel pada desktop dan satu kolom pada ponsel. Topbar menampilkan nama akun, peran, dan tombol keluar.
 
 ## Gaya visual
 
-- Palet baru sesuai permintaan SaaS: teal `#166a78`, biru muda dan mint sebagai aksen.
-- Teks utama `#173440`, latar `#f2f7fa`, kartu putih transparan dengan garis halus, sidebar navy–teal `#153541`.
-- Glassmorphism memakai permukaan putih dengan opacity tinggi dan blur 14–18 px; fallback putih polos tersedia bila backdrop-filter tidak didukung. Gradasi lembut berfungsi sebagai latar, bukan penanda status.
-- Gunakan ikon SVG garis seragam, radius kartu 16–20 px, jarak antarkartu 16–24 px.
+- Warna dasar `#102d32`, mint `#91f0cc`, dan latar halaman `#f1f5f3`. Status memakai label teks, ikon, dan warna.
+- Gunakan ikon garis seragam, radius kartu 14 px, dan jarak antarkartu 16–24 px.
 - Teks angka menggunakan tabular numerals. Tampilkan satuan dekat angka.
 
 ## Komponen yang dapat dipakai ulang
@@ -35,9 +35,7 @@ Monitoring menampilkan ringkasan metrik dan kamera sebelum panel riwayat sensor 
 OfficeShell, PageHeader, MetricCard, SourceBadge, TimestampLabel, SensorTable,
 DatasetDownloadActions, EmptyState, ConnectionNotice, TrainingSteps, ModelStatusCard.
 
-Komponen SaaS tambahan: PublicHeader, ProductPreview, TrendChart, dan LiveTelemetry. ProductPreview pada beranda/login selalu berlabel DEMO · ILUSTRASI dan tidak mengakses API privat. LiveTelemetry mengambil 12 baris SCD40 terbaru dari API terautentikasi, menampilkan urutan waktu, memilih CO₂/suhu, dan mengikuti jeda polling. Grafik tidak membuat data ketika riwayat kosong.
-
-Pricing pada beranda menjelaskan aplikasi lokal, kebutuhan perangkat, dan pengembangan lanjut. Harga aplikasi belum ditetapkan, biaya perangkat menyesuaikan alat, dan fitur lanjutan belum tersedia. Tidak ada checkout, klaim pelanggan, sertifikasi, atau harga buatan. Badge kepercayaan menjelaskan sifat sistem yang sudah diimplementasikan.
+ProductPreview pada beranda dan login berlabel DEMO · ILUSTRASI. LiveTelemetry mengambil pembacaan SCD40 dari API terautentikasi, menampilkan urutan waktu, memilih CO₂ atau suhu, dan mengikuti jeda pembaruan. Grafik menunjukkan status kosong ketika riwayat belum tersedia.
 
 ## Perilaku dataset
 
