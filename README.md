@@ -55,28 +55,25 @@ Salin `.env.example` di root menjadi `.env` bila ingin mengatur password admin a
 Copy-Item .env.example .env
 ```
 
-Lalu jalankan seluruh layanan:
+Semua layanan (PostgreSQL, Mosquitto, backend Flask, frontend) berjalan di Docker dengan satu perintah:
 
 ```powershell
 docker compose up -d --build
 ```
 
-Saat container menyala pertama kali, `backend/scripts/docker_bootstrap.py` otomatis:
-1. Menunggu container PostgreSQL siap (`smartoffice-postgres`),
-2. Menginisialisasi tabel perangkat, pengaturan, dan autentikasi,
-3. Mengisi data awal contoh hanya jika `SMARTOFFICE_AUTO_SEED=1` disetel di `.env` (default `0` agar data uji coba tidak masuk ke dataset SCD40 asli), dan
-4. Membuat akun admin awal jika `SMARTOFFICE_ADMIN_PASSWORD` (12–128 karakter) disetel di `.env`. Jika belum disetel, buat akun secara interaktif setelah container menyala dengan:
-   ```powershell
-   docker compose exec backend python manage_admin.py
-   ```
+Hentikan dengan `docker compose stop` (nyalakan lagi dengan `docker compose start`). Log backend: `docker compose logs -f backend`.
 
-Akses layanan Docker:
-- **Frontend Web & Login**: `http://localhost:3001/login`
-- **Backend Health JSON**: `http://localhost:5001/api/health`
+Saat container backend menyala pertama kali, `backend/scripts/docker_bootstrap.py` menyiapkan tabel, mengisi data contoh hanya bila `SMARTOFFICE_AUTO_SEED=1`, dan membuat admin awal bila `SMARTOFFICE_ADMIN_PASSWORD` (12–128 karakter) disetel di `.env`. Buat atau reset akun admin dengan `docker compose exec backend python manage_admin.py`.
+
+Akses layanan:
+- **Frontend Web & Login**: `http://localhost:3000/login`
+- **Backend Health JSON**: `http://localhost:5000/api/health`
 - **MQTT Broker (ESP32-S3)**: Port `1883` (topic `smartoffice/scd40/telemetry`)
 - **Database PostgreSQL (DBeaver)**: Host `127.0.0.1`, Port `5433`, Database `smartoffice`, User `postgres`, Password `postgres` (atau sesuai `POSTGRES_PASSWORD` di `.env`)
 
-Docker memakai port host 3001/5001 (ubah lewat `FRONTEND_HOST_PORT` dan `BACKEND_HOST_PORT`) dan database PostgreSQL sendiri. Server lokal (`npm run dev` atau `python app.py`) tetap di 3000/5000 dengan SQLite, jadi akun dan sampel di kedua lingkungan berbeda. Backend lokal dan launcher menolak start bila port 3000/5000 sudah dipakai server lain.
+**Kamera dan mikrofon.** Docker Desktop di Windows tidak dapat mengakses webcam dan mikrofon laptop. Untuk memakai webcam laptop dengan backend Docker, jalankan `npm run camera:bridge` di Windows (perlu `pip install opencv-python`), lalu isi `.env` dengan `SMARTOFFICE_CAMERA_SOURCE=http://host.docker.internal:8081/video` dan jalankan `docker compose up -d backend`. Bridge hanya membuka webcam selama backend membaca stream dan hanya mendengarkan di `127.0.0.1`; pilih kamera lain dengan `python scripts/webcam_bridge.py --index 1`. Biarkan terminal bridge terbuka selama memakai kamera. Untuk kamera jaringan, isi `SMARTOFFICE_CAMERA_SOURCE` dengan URL RTSP/HTTP kamera tersebut. Audio tidak tersedia di container. Jika perlu webcam atau mikrofon laptop, hentikan container backend dan frontend (`docker compose stop backend frontend`), lalu jalankan backend langsung di Windows dengan `DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/smartoffice` di `backend/.env` agar tetap memakai PostgreSQL Docker (lihat bagian di bawah).
+
+**Memindahkan data SQLite lama ke PostgreSQL.** `python backend/scripts/migrate_sqlite_to_postgres.py` menampilkan rencana salin (dry run). Tambahkan `--apply` untuk menyalin `backend/smartoffice.db` dan `backend/instance/admin_auth.db` (data 30 November 2026 sudah dipindahkan; backup PostgreSQL ada di `backend/instance/`). Penyalinan berjalan dalam satu transaksi dan dibatalkan bila jumlah baris tidak cocok; file SQLite tidak diubah. Sesi login tidak ikut disalin.
 
 ### Menjalankan Secara Lokal Tanpa Docker (2 Service Terpisah atau Gabungan)
 
@@ -99,7 +96,7 @@ Buka **http://127.0.0.1:3000/login** dan masuk dengan akun yang dibuat. Flask be
 
 `npm run dev` juga dapat dijalankan dari `frontend`. Launcher menjalankan Flask dan Next.js bersama; Ctrl+C menghentikan kedua layanan beserta proses turunannya. Jika satu layanan gagal, layanan lainnya ikut dihentikan. Hentikan server lama di port 3000/5000 sebelum memakai launcher; proses lain tidak dihentikan otomatis. Dependensi tidak diinstal ulang setiap startup.
 
-Python dipilih dari `SMARTOFFICE_PYTHON` bila diatur, virtual environment aktif, `.venv` proyek, lalu perintah `python`. Contoh interpreter khusus: `$env:SMARTOFFICE_PYTHON = 'C:\path\venv\Scripts\python.exe'`. Launcher selalu mengarahkan frontend ke API lokal port 5000; untuk backend eksternal atau yang sudah berjalan, gunakan frontend saja: `cd frontend` lalu `npm run dev:web` (atau `npm run dev:web:compat` di Windows). `run_frontend.bat` tetap menjalankan frontend saja.
+Python dipilih dari `SMARTOFFICE_PYTHON` bila diatur, virtual environment aktif, `.venv` proyek, lalu perintah `python`. Contoh interpreter khusus: `$env:SMARTOFFICE_PYTHON = 'C:\path\venv\Scripts\python.exe'`. Launcher selalu mengarahkan frontend ke API lokal port 5000; untuk backend eksternal atau yang sudah berjalan, gunakan frontend saja: `cd frontend` lalu `npm run dev:web` (atau `npm run dev:web:compat` di Windows).
 
 Pratinjau UI dari backend fixture pengujian, bukan pengukuran perangkat nyata:
 
@@ -137,7 +134,7 @@ Ketika Flask mati, halaman login menjelaskan kegagalan koneksi; sesi harus diver
 1. Pasang Python dan pastikan perintah `python` serta `pip` tersedia di terminal.
 2. Buka folder proyek ini.
 3. Siapkan dependensi dan akun seperti bagian di atas, lalu jalankan `npm run dev` untuk kedua layanan.
-4. Buka [halaman login](http://127.0.0.1:3000/login). Jalur terpisah tetap tersedia: `run_windows.bat` untuk backend dan `run_frontend.bat` untuk frontend.
+4. Buka [halaman login](http://127.0.0.1:3000/login).
 
 Alternatif melalui PowerShell:
 
@@ -176,7 +173,6 @@ SmartOfficeYOLOV11/
 │   ├── sensor_dataset.py          # Dataset & ekspor sensor SCD40
 │   ├── requirements.txt           # Dependensi Python (+ psycopg2-binary, paho-mqtt)
 │   ├── .env.example               # Template DATABASE_URL PostgreSQL & MQTT
-│   ├── run_backend.bat            # Menjalankan service backend mandiri
 │   ├── scripts/
 │   │   ├── connect_postgres.py    # Script CLI koneksi & init skema PostgreSQL
 │   │   ├── docker_bootstrap.py    # Bootstrap DB & admin untuk container backend
@@ -185,7 +181,6 @@ SmartOfficeYOLOV11/
 ├── frontend/                      # Service Frontend Next.js (:3000)
 │   ├── src/                       # Halaman & komponen React/TypeScript
 │   ├── scripts/                   # Script launcher & kompatibilitas WASM
-│   ├── run_frontend.bat           # Menjalankan service frontend mandiri
 │   └── tests/                     # Tes E2E Playwright & mock API
 ├── docker/mosquitto/              # Konfigurasi Mosquitto MQTT untuk Docker
 ├── docs/                          # Dokumentasi arsitektur, audit & panduan lokal
