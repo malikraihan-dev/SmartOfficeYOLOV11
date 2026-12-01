@@ -3,6 +3,7 @@ import json
 import math
 
 from database import connect_database, resolve_database_target
+from camera_sources import MAX_CAMERA_INDEX
 
 
 def validate_detection(data):
@@ -28,8 +29,26 @@ def validate_audio(data):
     return {"threshold_dbfs": value}
 
 
+def validate_camera(data):
+    if not isinstance(data, dict) or "index" not in data:
+        raise ValueError("Pilih kamera atau opsi otomatis.")
+    index = data["index"]
+    if index is not None and (type(index) is not int or not 0 <= index <= MAX_CAMERA_INDEX):
+        raise ValueError("Nomor kamera tidak valid.")
+    return {"index": index}
+
+
+def validate_thresholds(data):
+    values = {name: float(data[name]) for name in ('co2_moderate', 'co2_high', 'temp_moderate', 'temp_high')}
+    if not (0 < values['co2_moderate'] < values['co2_high'] <= 40000
+            and -40 <= values['temp_moderate'] < values['temp_high'] <= 125):
+        raise ValueError('Ambang tidak valid.')
+    return values
+
+
 class SettingsStore:
-    validators = {"detection": validate_detection, "audio": validate_audio}
+    validators = {"detection": validate_detection, "audio": validate_audio, "camera": validate_camera,
+                  "thresholds": validate_thresholds}
 
     def __init__(self, path):
         self.path = resolve_database_target(path)

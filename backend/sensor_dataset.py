@@ -15,6 +15,7 @@ def init_sensor_schema(db):
         humidity_percent REAL NOT NULL CHECK(humidity_percent >= 0 AND humidity_percent <= 100),
         source TEXT NOT NULL DEFAULT 'scd40' CHECK(source = 'scd40')
     )""")
+    db.execute('CREATE TABLE IF NOT EXISTS sensor_seed_examples (timestamp TEXT PRIMARY KEY)')
 
 
 def register_sensor_dataset(app, db_connect):
