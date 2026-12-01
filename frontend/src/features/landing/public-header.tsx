@@ -1,9 +1,27 @@
-"use client";
+﻿"use client";
+
 import Link from "next/link";
 import { useRef, useState } from "react";
-import { ArrowUpRight, Leaf, Menu, X } from "lucide-react";
+import { ArrowUpRight, Menu, X } from "lucide-react";
+import { Brand } from "@/components/brand";
+
 export function PublicHeader() {
   const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  return <header className="public-header" onKeyDown={event => { if (event.key === "Escape") { setOpen(false); button.current?.focus(); } }}><Link className="public-brand" href="/" aria-label="Smart Office — Beranda"><span><Leaf size={23} aria-hidden="true" /></span>smart<span className="public-brand-light">office</span></Link><button ref={button} className="public-menu-button" aria-label={open ? "Tutup navigasi situs" : "Buka navigasi situs"} aria-expanded={open} aria-controls="public-navigation" onClick={() => setOpen(!open)}>{open ? <X size={20} /> : <Menu size={20} />}</button><nav id="public-navigation" className={`public-navigation ${open ? "public-navigation-open" : ""}`} aria-label="Navigasi situs"><a href="#fitur" onClick={() => setOpen(false)}>Fitur</a><a href="#cara-kerja" onClick={() => setOpen(false)}>Cara kerja</a><a href="#harga" onClick={() => setOpen(false)}>Harga</a><Link className="button" href="/login">Masuk admin <ArrowUpRight size={16} aria-hidden="true" /></Link></nav></header>;
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const close = () => setOpen(false);
+  return <header className="landing-header" onKeyDown={event => {
+    if (event.key === "Escape" && open) { close(); menuButton.current?.focus(); }
+  }}>
+    <Brand />
+    <button className="landing-menu" type="button" ref={menuButton} aria-label={open ? "Tutup navigasi situs" : "Buka navigasi situs"}
+      aria-expanded={open} aria-controls="public-navigation" onClick={() => setOpen(!open)}>
+      {open ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
+    </button>
+    <nav id="public-navigation" className={open ? "is-open" : ""} aria-label="Navigasi situs">
+      <a href="#fitur" onClick={close}>Fitur</a>
+      <a href="#cara-kerja" onClick={close}>Cara kerja</a>
+      <a href="#akses" onClick={close}>Akses</a>
+      <Link href="/login" className="button secondary" onClick={close}>Masuk <ArrowUpRight size={16} aria-hidden="true" /></Link>
+    </nav>
+  </header>;
 }
