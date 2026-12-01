@@ -11,7 +11,7 @@ ARG SMARTOFFICE_API_URL=http://backend:5000
 ENV SMARTOFFICE_API_URL=${SMARTOFFICE_API_URL} \
     NODE_ENV=production
 
-RUN npm run build:compat
+RUN npm run build
 
 EXPOSE 3000
 
