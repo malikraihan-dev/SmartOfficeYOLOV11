@@ -9,8 +9,10 @@ import threading
 import time
 import unittest
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from flask import Flask, request, jsonify
 from sensor_dataset import init_sensor_schema, register_sensor_dataset
+from room_history import record_sensor_reading, update_sensor_state
 from database import Database
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +33,8 @@ class SensorDatasetTests(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'app_routes', 'exec'), self.ns)
         database = Database(self.ns['DATABASE_PATH'])
         self.ns.update(db_connect=database.connect, db_write=database.write, db_read=database.read, init_database=database.initialize)
+        self.ns.update(persist_sensor_reading=lambda reading, transport: record_sensor_reading(database.connect, reading, transport),
+                       update_sensor_state=update_sensor_state)
         self.ns['init_database']()
         register_sensor_dataset(app, self.ns['db_connect'])
         self.client = app.test_client()
@@ -98,14 +102,17 @@ class SensorDatasetTests(unittest.TestCase):
 
     def test_status_demo_is_not_saved_and_stale_sensor_is_explicit(self):
         tree = ast.parse((ROOT/'app.py').read_text(encoding='utf-8'))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {'db_read', 'api_status'}]
-        self.ns.update(time=time, system_state={
+        routes = {'db_read', 'refresh_sensor_status', 'api_status', 'member_status'}
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in routes]
+        self.ns.update(time=time, camera_worker=SimpleNamespace(power=lambda: (True, True)), system_state={
             'co2_ppm': None, 'sensor_updated_at': None, 'sensor_status': 'Mode demo (data dummy)'})
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'status_routes', 'exec'), self.ns)
         response = self.client.get('/api/status')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         self.assertEqual(response.get_json()['sensor_status'], 'Mode demo (data dummy)')
+        self.assertEqual(set(self.client.get('/api/member/status').get_json()),
+                         {'co2_ppm', 'temperature_c', 'humidity_percent', 'sensor_status', 'sensor_updated_at'})
         self.assertEqual(self.client.get('/api/sensors/dataset').get_json()['total_rows'], 0)
         self.ns['system_state'].update(sensor_updated_at='2020-01-01T00:00:00+00:00',
                                        sensor_status='Data SCD40 diterima')
