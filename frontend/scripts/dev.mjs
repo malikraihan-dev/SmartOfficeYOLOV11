@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,10 +10,25 @@ const projectRoot = resolve(webRoot, "..");
 const backendRoot = join(projectRoot, "backend");
 const require = createRequire(import.meta.url);
 
-export function ensurePortFree(port) {
-  return new Promise((resolvePort, reject) => {
+function hasListener(host, port) {
+  return new Promise(resolveProbe => {
+    const socket = connect({ host, port });
+    const finish = found => { socket.destroy(); resolveProbe(found); };
+    socket.setTimeout(500, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+// Windows allows a 127.0.0.1 bind beside a Docker port published on 0.0.0.0, so the bind test alone
+// misses that conflict. The connect probe catches any server already answering on the port.
+export async function ensurePortFree(port) {
+  const message = `Port ${port} sedang dipakai (server lama atau kontainer Docker). Hentikan server itu terlebih dahulu; launcher tidak menghentikan proses lain.`;
+  const probes = await Promise.all(["127.0.0.1", "::1"].map(host => hasListener(host, port)));
+  if (probes.some(Boolean)) throw new Error(message);
+  await new Promise((resolvePort, reject) => {
     const server = createServer();
-    server.once("error", () => reject(new Error(`Port ${port} sedang dipakai. Hentikan server lama terlebih dahulu; launcher tidak menghentikan proses lain.`)));
+    server.once("error", () => reject(new Error(message)));
     server.listen({ host: "127.0.0.1", port, exclusive: true }, () => server.close(resolvePort));
   });
 }
