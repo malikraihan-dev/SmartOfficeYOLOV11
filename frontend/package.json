@@ -17,10 +17,14 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@number-flow/react": "^0.6.2",
+    "geist": "^1.9.2",
     "lucide-react": "^0.468.0",
+    "motion": "^14.14.0",
     "next": "^16.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.8"
   },
   "devDependencies": {
     "@next/swc-wasm-nodejs": "^16.4.5",
