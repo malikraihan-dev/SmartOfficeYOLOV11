@@ -6,6 +6,7 @@
     "dev:compat": "node frontend/scripts/dev.mjs --compat",
     "dev:frontend": "npm --prefix frontend run dev:web:compat",
     "dev:backend": "python backend/app.py",
+    "camera:bridge": "python scripts/webcam_bridge.py",
     "db:postgres": "python backend/scripts/connect_postgres.py --status",
     "test:launcher": "node --test frontend/scripts/dev.test.mjs"
   }
