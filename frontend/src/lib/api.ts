@@ -12,8 +12,11 @@ export async function requestJSON<T>(path: string, init: RequestInit = {}): Prom
   return body as T;
 }
 export async function postJSON<T>(path: string, body?: unknown) {
+  return mutateJSON<T>("POST", path, body);
+}
+export async function mutateJSON<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown) {
   const session = await requestJSON<{ csrf_token?: string }>("/api/auth/session");
-  return requestJSON<T>(path, { method: "POST", headers: { "X-CSRF-Token": session.csrf_token ?? "" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return requestJSON<T>(path, { method, headers: { "X-CSRF-Token": session.csrf_token ?? "" }, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 export function number(value: number | null | undefined, digits = 0) {
   return value == null || !Number.isFinite(value) ? "--" : new Intl.NumberFormat("id-ID", { maximumFractionDigits: digits }).format(value);
