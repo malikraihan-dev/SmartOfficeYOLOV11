@@ -2,15 +2,15 @@ import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ request }) => { await request.post("http://127.0.0.1:5051/test/control", { data: {} }); });
 
-test("public landing shows features, honest pricing and a labeled interactive preview", async ({ page, request }) => {
+test("VisiAir landing shows features and an interactive preview without pricing", async ({ page, request }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("Ruang kerja cerdas.");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Kenali kondisi");
   await expect(page.getByText("DEMO · ILUSTRASI", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Suhu", exact: true }).click();
   await expect(page.getByRole("img", { name: /Suhu ruangan, data ilustrasi/ })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Data ruang, dari setiap sisi." })).toBeVisible();
-  await expect(page.getByText("Harga belum ditetapkan", { exact: true })).toBeVisible();
-  await expect(page.getByText("Belum ada langganan, checkout, atau pembayaran yang diaktifkan pada aplikasi ini.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pantau yang penting di ruang kerja." })).toBeVisible();
+  await expect(page).toHaveTitle(/VisiAir/);
+  await expect(page.getByRole("link", { name: "Harga", exact: true })).toHaveCount(0);
   const calls = await (await request.get("http://127.0.0.1:5051/test/calls")).json();
   expect(calls).toEqual([]);
   await page.getByRole("link", { name: "Buka ruang kendali" }).click();
@@ -27,14 +27,14 @@ test("landing, login and public navigation work at narrow widths with reduced mo
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    if (width === 375 || width === 1440) await page.screenshot({ path: `../../docs/screenshots/landing-${width}.png`, fullPage: true, animations: "disabled" });
+    if (width === 375 || width === 1440) await page.screenshot({ path: test.info().outputPath(`landing-${width}.png`), fullPage: true, animations: "disabled" });
   }
   await page.setViewportSize({ width: 375, height: 960 });
   const menu = page.getByRole("button", { name: "Buka navigasi situs" });
   await menu.click();
   await expect(page.getByRole("navigation", { name: "Navigasi situs" })).toBeVisible();
-  await page.getByRole("link", { name: "Harga", exact: true }).click();
-  await expect(page).toHaveURL(/\/#harga$/);
+  await page.getByRole("link", { name: "Akses", exact: true }).click();
+  await expect(page).toHaveURL(/\/#akses$/);
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await menu.click();
   await page.keyboard.press("Escape");
