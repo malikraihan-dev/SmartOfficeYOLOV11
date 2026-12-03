@@ -17,8 +17,8 @@ const panel: Variants = {
 
 const facts = [
   { icon: Wind, label: "CO₂, suhu, kelembapan" },
-  { icon: Camera, label: "Deteksi YOLOv11" },
-  { icon: FileDown, label: "Ekspor CSV" },
+  { icon: Camera, label: "YOLO11-Pose & HaGRIDv2" },
+  { icon: FileDown, label: "Privasi wajah & ekspor CSV" },
 ];
 
 export function LandingHero() {
@@ -29,7 +29,7 @@ export function LandingHero() {
         <span className="hero-line"><motion.span variants={line}>Kenali kondisi</motion.span></span>
         <span className="hero-line"><motion.span variants={line}>ruang <em>Anda.</em></motion.span></span>
       </motion.h1>
-      <motion.p className="landing-lead" variants={rise}>Pantau aktivitas, kualitas udara, dan riwayat sensor dari satu dasbor.</motion.p>
+      <motion.p className="landing-lead" variants={rise}>Pantau okupansi, postur, gesture, dan kualitas udara ruang kerja dalam satu dasbor lokal.</motion.p>
       <motion.div className="hero-actions" variants={rise}>
         <Link className="button" href="/login">Buka ruang kendali <ArrowRight size={18} aria-hidden="true" /></Link>
         <Link className="button secondary" href="/register">Daftar akun</Link>
