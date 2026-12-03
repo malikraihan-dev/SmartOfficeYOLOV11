@@ -55,7 +55,13 @@ export function Monitoring() {
         <div className="source-row"><span className="source-icon"><AudioLines size={19} aria-hidden="true" /></span><div><strong>Audio ruangan</strong><small>{!error && data ? `${data.audio_label} · ${number(data.audio_level_dbfs, 1)} dBFS` : "Menunggu pembacaan"}</small></div><Badge tone={data?.audio_available && !error ? "green" : "neutral"}>{data?.audio_available && !error ? "TERSEDIA" : "BELUM ADA"}</Badge></div>
         <Link className="text-link" href="/settings">Pengaturan perangkat <ArrowRight size={15} aria-hidden="true" /></Link>
       </Panel>
-      <Panel title="Objek terdeteksi" description="Dari frame kamera terbaru">{live && data?.desk_objects.length ? <div className="object-tags">{data.desk_objects.map((object, index) => <span key={`${object}-${index}`}>{object}</span>)}</div> : <p className="muted">Belum ada objek dari frame terbaru.</p>}</Panel>
+      <Panel title="Postur & Gesture" description="YOLO11-Pose & HaGRIDv2 pada frame terbaru" action={live && (data?.dominant_gesture || data?.dominant_posture) ? <Badge tone="green">{data?.dominant_gesture ?? data?.dominant_posture}</Badge> : undefined}>
+        {live && (data?.postures?.length || data?.active_gestures?.length) ? <div className="object-tags">
+          {data?.postures?.map((posture, index) => <span className="tag-posture" key={`posture-${posture}-${index}`}>Orang #{index + 1} · {posture}</span>)}
+          {data?.active_gestures?.map((item, index) => <span className="tag-gesture" key={`gesture-${item.track_id ?? index}-${item.gesture}`}>{item.label} {number(item.confidence, 0)}%</span>)}
+        </div> : <p className="muted">Belum ada postur atau gesture dari frame terbaru.</p>}
+        {data?.recent_gestures?.length ? <ol className="activity-history">{data.recent_gestures.slice(0, 4).map((item, index) => <li key={`${item.detected_at}-${item.gesture}-${index}`}><span className="status-dot" aria-hidden="true" /><div><strong>{item.label} · {number(item.confidence, 0)}%</strong><small>{item.track_id ? `Orang #${item.track_id} · ` : ""}{timestamp(item.detected_at, true)}{item.action === "snapshot" && <span className="gesture-action-tag">Snapshot otomatis</span>}</small></div></li>)}</ol> : null}
+      </Panel>
     </div></div>
     <RoomInsights paused={paused} admin history={<LiveTelemetry status={data} statusError={error} paused={paused} datasetLink />} />
   </div>;

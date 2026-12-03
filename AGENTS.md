@@ -14,4 +14,4 @@ Rules:
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
 - A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
 
-For VisiAir website changes, use the project skill in [.agents/skills/visiair-website/SKILL.md](.agents/skills/visiair-website/SKILL.md).
+For VisiAir technical architecture, vision pipeline, and API specifications, read [.agents/skills/visiair-spec/SKILL.md](.agents/skills/visiair-spec/SKILL.md). For VisiAir website UI changes, use [.agents/skills/visiair-website/SKILL.md](.agents/skills/visiair-website/SKILL.md).

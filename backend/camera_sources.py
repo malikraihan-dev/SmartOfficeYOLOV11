@@ -32,8 +32,9 @@ def open_camera(source):
         opened = False
         try:
             if cap.isOpened():
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 480)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                cap.set(cv2.CAP_PROP_FPS, 30)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 ok, frame = cap.read()
                 if ok and frame is not None:

@@ -1,4 +1,4 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 import { ArrowRight, Camera, Database, Wind } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { PublicHeader } from "./public-header";
@@ -7,7 +7,7 @@ import { SystemFlowchart } from "./system-flowchart";
 
 const features = [
   { icon: Wind, title: "Kualitas udara", description: "Baca CO₂, suhu, dan kelembapan dari SCD40. Setiap pembacaan menyertakan sumber dan waktu." },
-  { icon: Camera, title: "Aktivitas ruang", description: "Pantau okupansi dan zona kerja melalui kamera YOLOv11. Admin dapat mengambil snapshot dan meninjau hasil deteksi." },
+  { icon: Camera, title: "Aktivitas ruang", description: "Pantau okupansi, postur, dan gesture melalui YOLO11-Pose & HaGRIDv2 dengan blur privasi wajah otomatis." },
   { icon: Database, title: "Riwayat untuk analisis", description: "Telusuri pembacaan sensor berdasarkan periode. Admin dapat mengunduh CSV untuk analisis atau pelatihan model." },
 ];
 
@@ -32,6 +32,6 @@ export function LandingPage() {
       </section>
     </div>
     </main>
-    <footer className="landing-footer"><Brand /><p>Monitoring lokal dengan YOLOv11 dan SCD40</p></footer>
+    <footer className="landing-footer"><Brand /><p>Monitoring lokal dengan YOLO11-Pose, HaGRIDv2 & SCD40</p></footer>
   </div>;
 }

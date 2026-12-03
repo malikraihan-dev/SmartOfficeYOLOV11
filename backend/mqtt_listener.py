@@ -23,6 +23,11 @@ load_backend_env()
 DEFAULT_MQTT_HOST = "127.0.0.1"
 DEFAULT_MQTT_PORT = 1883
 DEFAULT_MQTT_TOPIC = "smartoffice/scd40/telemetry"
+DEFAULT_GESTURE_MQTT_TOPIC = "smartoffice/gesture/events"
+
+_client_lock = threading.Lock()
+_active_client = None
+_client_connected = False
 
 
 def get_mqtt_config() -> dict[str, Any]:
@@ -34,6 +39,10 @@ def get_mqtt_config() -> dict[str, Any]:
     except ValueError:
         port = DEFAULT_MQTT_PORT
     topic = os.environ.get("MQTT_TOPIC", DEFAULT_MQTT_TOPIC).strip() or DEFAULT_MQTT_TOPIC
+    gesture_topic = (
+        os.environ.get("MQTT_GESTURE_TOPIC", os.environ.get("SMARTOFFICE_MQTT_GESTURE_TOPIC", DEFAULT_GESTURE_MQTT_TOPIC)).strip()
+        or DEFAULT_GESTURE_MQTT_TOPIC
+    )
     username = os.environ.get("MQTT_USERNAME", "").strip()
     password = os.environ.get("MQTT_PASSWORD", "").strip()
     device_token = os.environ.get("SMARTOFFICE_DEVICE_TOKEN", "").strip()
@@ -42,6 +51,7 @@ def get_mqtt_config() -> dict[str, Any]:
         "host": host,
         "port": port,
         "topic": topic,
+        "gesture_topic": gesture_topic,
         "username": username,
         "password": password,
         "device_token": device_token,
@@ -141,18 +151,27 @@ def start_mqtt_listener(
             client.username_pw_set(cfg["username"], cfg["password"] or None)
 
         def on_connect(cli, _userdata, _flags, reason_code, *_extra):
+            global _active_client, _client_connected
             rc = getattr(reason_code, "value", reason_code)
             if rc == 0:
+                with _client_lock:
+                    _active_client = cli
+                    _client_connected = True
                 cli.subscribe(cfg["topic"], qos=1)
                 with state_lock:
                     system_state["mqtt_status"] = f"Terhubung ke MQTT ({cfg['host']}:{cfg['port']} -> {cfg['topic']})"
                 print(f"[MQTT] Terhubung ke broker {cfg['host']}:{cfg['port']} | Subscribe: {cfg['topic']}")
             else:
+                with _client_lock:
+                    _client_connected = False
                 with state_lock:
                     system_state["mqtt_status"] = f"Gagal konek MQTT (kode {rc})"
                 print(f"[MQTT] Gagal konek ke broker, kode: {rc}")
 
         def on_disconnect(_cli, _userdata, *_extra):
+            global _client_connected
+            with _client_lock:
+                _client_connected = False
             with state_lock:
                 system_state["mqtt_status"] = f"Terputus dari MQTT ({cfg['host']}:{cfg['port']}), mencoba ulang..."
 
@@ -191,3 +210,21 @@ def start_mqtt_listener(
     thread = threading.Thread(target=worker, daemon=True, name="mqtt-scd40-listener")
     thread.start()
     return thread
+
+
+def publish_gesture_event(event: dict[str, Any], topic: str | None = None) -> bool:
+    """Publish a confirmed gesture event JSON to MQTT if the broker client is connected."""
+    cfg = get_mqtt_config()
+    if not cfg["enabled"]:
+        return False
+    with _client_lock:
+        client = _active_client if _client_connected else None
+    if client is None:
+        return False
+    target_topic = (topic or cfg["gesture_topic"]).strip() or DEFAULT_GESTURE_MQTT_TOPIC
+    try:
+        payload = json.dumps(event, ensure_ascii=False)
+        info = client.publish(target_topic, payload, qos=0, retain=False)
+        return getattr(info, "rc", 1) == 0
+    except Exception:
+        return False

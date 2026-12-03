@@ -33,7 +33,7 @@ export function AuthShell({ children, preview = false, step }: { children: React
         <motion.p className="account-aside-title" variants={rise}><Activity size={22} aria-hidden="true" />Pantau ruang kerja dari satu dasbor.</motion.p>
         <motion.div className="account-aside-labels" variants={rise}>
           <span><Wind size={16} aria-hidden="true" /> Sensor SCD40</span>
-          <span><ScanLine size={16} aria-hidden="true" /> Kamera YOLOv11</span>
+          <span><ScanLine size={16} aria-hidden="true" /> Kamera YOLO11-Pose</span>
         </motion.div>
       </div> : <div className="account-aside-copy">
         <motion.p className="account-aside-title" variants={rise}><Activity size={22} aria-hidden="true" />Pantau ruang kerja dari satu dasbor.</motion.p>
