@@ -83,7 +83,7 @@ export function OfficeShell({ children, user }: { children: React.ReactNode; use
     {open && <div className="nav-scrim" aria-hidden="true" onClick={closeMenu} />}
     <div className="main-shell" inert={mobile && open}><div className="topbar"><div className="breadcrumbs"><button ref={menuButton} className="icon-button menu-button" aria-label={open ? "Tutup menu" : "Buka menu"} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? <X size={20} /> : <Menu size={20} />}</button><span>{BRAND_NAME}</span><ChevronRight size={14} aria-hidden="true" /><strong>{current?.label ?? BRAND_NAME}</strong></div><div className="admin-toolbar"><div className="admin-identity"><span className="admin-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span><div><strong>{user.username}</strong><small>{user.role === "admin" ? "Administrator" : "Pengguna"}</small></div></div><button className="logout-button" aria-label={logoutLabel} title={logoutLabel} disabled={loggingOut} onClick={async () => { setLoggingOut(true); setLogoutError(""); try { await postJSON("/api/auth/logout"); window.location.replace("/login"); } catch { setLogoutError("Belum dapat keluar. Periksa koneksi server lalu coba lagi."); setLoggingOut(false); } }}><LogOut size={18} aria-hidden="true" /></button></div></div>
       <main id="main" tabIndex={-1}>{logoutError && <p className="action-feedback failed" role="alert">{logoutError}</p>}{children}</main>
-      <footer className="page-footer"><span>{BRAND_NAME}</span><span><Activity size={14} aria-hidden="true" /> YOLOv11 & SCD40</span></footer>
+      <footer className="page-footer"><span>{BRAND_NAME}</span><span><Activity size={14} aria-hidden="true" /> YOLO11-Pose, HaGRIDv2 & SCD40</span></footer>
     </div>
   </div>;
 }
