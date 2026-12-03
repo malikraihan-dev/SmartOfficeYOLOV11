@@ -1,18 +1,19 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Check, Radio, Settings2, Trash2 } from "lucide-react";
+import { AudioLines, Check, Hand, Radio, Settings2, Trash2 } from "lucide-react";
 import { useOffice } from "@/components/office-provider";
 import { ActionFeedback } from "@/components/action-feedback";
 import { Badge, ConnectionNotice, EmptyState, LoadingState, PageHeader, Panel } from "@/components/ui";
 import { number, sensorState, timestamp } from "@/lib/api";
 import { useAction } from "@/lib/use-action";
 import { usePoll } from "@/lib/use-poll";
-import type { AudioEvaluation, OfficeStatus, Zone } from "@/lib/types";
+import type { AudioEvaluation, GestureSettings, OfficeStatus, Zone } from "@/lib/types";
 
 export function SettingsPage() {
   const { data, error, refresh } = useOffice();
-  return <><PageHeader icon={<Settings2 size={21} />} title="Pengaturan ruang kerja" description="Sesuaikan deteksi, zona kerja, koneksi perangkat, dan audio." /><ConnectionNotice error={error} retry={refresh} />
+  return <><PageHeader icon={<Settings2 size={21} />} title="Pengaturan ruang kerja" description="Sesuaikan deteksi, zona kerja, gesture tangan, koneksi perangkat, dan audio." /><ConnectionNotice error={error} retry={refresh} />
     <div className="two-columns"><DetectionSettings status={data} unavailable={!!error} refresh={refresh} /><div className="stack"><Panel title="Koneksi sensor" description="SCD40 melalui ESP32" action={<Radio size={20} aria-hidden="true" />}><div className="source-row"><div><strong>Sensor ruangan</strong><small>{timestamp(data?.sensor_updated_at, true)}</small></div><Badge tone={sensorState(data, !!data && !error) === "LIVE" ? "green" : "amber"}>{sensorState(data, !!data && !error)}</Badge></div><p className="muted">ESP32 dan server harus berada di jaringan yang sama. Ganti IP pada firmware dengan alamat komputer Python.</p><label className="code-label">Endpoint pada server Python</label><code className="endpoint">POST http://&lt;IP-server&gt;:5000/api/scd40</code><pre className="payload">{`{\n  "co2_ppm": 720,\n  "temperature_c": 25.4,\n  "humidity_percent": 52.3\n}`}</pre><p className="subtle-note">Satu sensor / satu ruangan. Autentikasi perangkat belum tersedia pada prototipe lokal.</p></Panel><AudioSettings status={data} unavailable={!!error} refresh={refresh} /></div></div>
+    <GestureSettingsPanel status={data} unavailable={!!error} refresh={refresh} />
     <AudioReview /><DataManagement refresh={refresh} />
   </>;
 }
@@ -45,6 +46,116 @@ function AudioSettings({ status, unavailable, refresh }: { status: OfficeStatus 
   const action = useAction();
   useEffect(() => { if (status && !initialized) { setThreshold(status.audio_threshold_dbfs); setSavedThreshold(status.audio_threshold_dbfs); setInitialized(true); } }, [status, initialized]);
   return <Panel title="Audio ruangan" description="Energi suara · bukan pengenalan ucapan" action={<AudioLines size={20} aria-hidden="true" />}><p className="muted">{status?.audio_status ?? "Menunggu status mikrofon"} · segmen 10 detik. Audio mentah tidak disimpan.</p><p className={`settings-save-state ${initialized && threshold !== savedThreshold ? "is-dirty" : ""}`} role="status">{!initialized ? "Memuat pengaturan…" : threshold !== savedThreshold ? "Perubahan audio belum disimpan" : "Pengaturan audio tersimpan"}</p><form onSubmit={async event => { event.preventDefault(); if (await action.run("/api/audio/threshold", { threshold_dbfs: threshold }, "Ambang audio diperbarui.")) { setSavedThreshold(threshold); refresh(); } }}><div className="range-control"><label htmlFor="audio-threshold">Ambang audio <output>{threshold} dBFS</output></label><input id="audio-threshold" type="range" min={-80} max={-10} value={threshold} onChange={event => setThreshold(Number(event.target.value))} /></div><div className="button-row"><button className="button secondary" disabled={!initialized || unavailable || action.busy}>Simpan ambang</button><button type="button" className="button secondary" disabled={action.busy || unavailable || !status?.audio_available} onClick={async () => { await action.run("/api/audio/calibrate", undefined, "Kalibrasi diminta. Tunggu dua segmen 10 detik."); refresh(); }}>Kalibrasi ulang</button></div><ActionFeedback {...action} /></form></Panel>;
+}
+
+const DEFAULT_SMART_OFFICE_PRESET = ["like", "dislike", "ok", "palm", "stop", "peace", "take_picture", "call", "mute", "timeout"];
+
+function GestureSettingsPanel({ status, unavailable, refresh }: { status: OfficeStatus | null; unavailable: boolean; refresh: () => void }) {
+  const [form, setForm] = useState<GestureSettings>({
+    enabled: true,
+    confidence: 0.55,
+    confirm_frames: 2,
+    action_cooldown_sec: 10,
+    allowed_gestures: DEFAULT_SMART_OFFICE_PRESET,
+    snapshot_action_enabled: true,
+    mqtt_publish_enabled: true,
+  });
+  const [initialized, setInitialized] = useState(false);
+  const [saved, setSaved] = useState("");
+  const action = useAction();
+
+  useEffect(() => {
+    if (status?.gesture_settings && !initialized) {
+      setForm(status.gesture_settings);
+      setSaved(JSON.stringify(status.gesture_settings));
+      setInitialized(true);
+    }
+  }, [status, initialized]);
+
+  const current = JSON.stringify(form);
+  const dirty = initialized && current !== saved;
+  const catalog = status?.gesture_catalog ?? DEFAULT_SMART_OFFICE_PRESET.map(key => ({ key, label: key }));
+  const preset = status?.gesture_preset_smart_office ?? DEFAULT_SMART_OFFICE_PRESET;
+  const confidencePct = Math.round(form.confidence * 100);
+  const mqttTopic = status?.gesture_mqtt_topic ?? "smartoffice/gesture/events";
+
+  const toggleGesture = (key: string) => {
+    setForm(prev => {
+      const exists = prev.allowed_gestures.includes(key);
+      return {
+        ...prev,
+        allowed_gestures: exists
+          ? prev.allowed_gestures.filter(item => item !== key)
+          : [...prev.allowed_gestures, key],
+      };
+    });
+  };
+
+  return <Panel title="Sensitivitas & Aksi Gesture (HaGRIDv2)" description="Atur ambang kepercayaan, konfirmasi frame, kelas aktif, snapshot otomatis, dan MQTT" action={<Hand size={20} aria-hidden="true" />}>
+    <p className={`settings-save-state ${dirty ? "is-dirty" : ""}`} role="status">{!initialized ? "Memuat pengaturan gesture…" : dirty ? "Perubahan gesture belum disimpan" : "Pengaturan gesture tersimpan"}</p>
+    <form className="gesture-settings-form" onSubmit={async event => {
+      event.preventDefault();
+      if (await action.run("/api/gesture/settings", form, "Pengaturan gesture tersimpan.")) {
+        setSaved(current);
+        refresh();
+      }
+    }}>
+      <div className="gesture-toggles">
+        <label className="gesture-toggle-row">
+          <input type="checkbox" checked={form.enabled} onChange={event => setForm({ ...form, enabled: event.target.checked })} />
+          <span>Aktifkan deteksi gesture HaGRIDv2</span>
+        </label>
+        <label className="gesture-toggle-row">
+          <input type="checkbox" checked={form.snapshot_action_enabled} onChange={event => setForm({ ...form, snapshot_action_enabled: event.target.checked })} />
+          <span>Ambil snapshot otomatis saat gesture Ambil foto / Damai (Peace)</span>
+        </label>
+        <label className="gesture-toggle-row">
+          <input type="checkbox" checked={form.mqtt_publish_enabled} onChange={event => setForm({ ...form, mqtt_publish_enabled: event.target.checked })} />
+          <span>Publish event gesture ke MQTT <code>{mqttTopic}</code></span>
+        </label>
+      </div>
+
+      <div className="gesture-sliders">
+        <div className="range-control">
+          <label htmlFor="gesture-confidence">Ambang kepercayaan gesture <output>{confidencePct}%</output></label>
+          <input id="gesture-confidence" type="range" min={25} max={95} value={confidencePct} onChange={event => setForm({ ...form, confidence: Number(event.target.value) / 100 })} />
+        </div>
+        <div className="range-control">
+          <label htmlFor="gesture-confirm">Konfirmasi berturut-turut <output>{form.confirm_frames} frame</output></label>
+          <input id="gesture-confirm" type="range" min={1} max={6} step={1} value={form.confirm_frames} onChange={event => setForm({ ...form, confirm_frames: Number(event.target.value) })} />
+        </div>
+        <div className="range-control">
+          <label htmlFor="gesture-cooldown">Cooldown aksi snapshot <output>{form.action_cooldown_sec} dtk</output></label>
+          <input id="gesture-cooldown" type="range" min={2} max={60} step={1} value={form.action_cooldown_sec} onChange={event => setForm({ ...form, action_cooldown_sec: Number(event.target.value) })} />
+        </div>
+      </div>
+
+      <div className="gesture-classes-head">
+        <div>
+          <strong>Kelas gesture aktif</strong>
+          <Badge tone={form.allowed_gestures.length > 0 ? "green" : "amber"}>{form.allowed_gestures.length} aktif</Badge>
+        </div>
+        <div className="choice-pills" role="group" aria-label="Preset kelas gesture">
+          <button type="button" onClick={() => setForm({ ...form, allowed_gestures: [...preset] })}>Preset Smart Office ({preset.length})</button>
+          <button type="button" onClick={() => setForm({ ...form, allowed_gestures: catalog.map(item => item.key) })}>Semua ({catalog.length})</button>
+        </div>
+      </div>
+
+      <div className="choice-pills gesture-pill-grid" role="group" aria-label="Pilih kelas gesture HaGRIDv2">
+        {catalog.map(item => {
+          const active = form.allowed_gestures.includes(item.key);
+          return <button key={item.key} type="button" aria-pressed={active} onClick={() => toggleGesture(item.key)}>{item.label}</button>;
+        })}
+      </div>
+
+      <ActionFeedback {...action} />
+      <div className="button-row">
+        <button className="button" disabled={!initialized || unavailable || action.busy}>
+          <Check size={16} aria-hidden="true" />{action.busy ? "Menyimpan…" : "Simpan pengaturan gesture"}
+        </button>
+      </div>
+    </form>
+  </Panel>;
 }
 function AudioReview() {
   const { data, error, loading, refresh } = usePoll<AudioEvaluation>("/api/audio/evaluation", 10000);
