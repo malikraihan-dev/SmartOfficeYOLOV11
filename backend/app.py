@@ -14,11 +14,41 @@ from admin_auth import register_admin_auth
 from camera_sources import camera_candidates, open_camera, scan_local_cameras
 from camera_worker import CameraWorker
 from database import Database, get_db_engine_name, resolve_database_target
-from mqtt_listener import get_mqtt_config, start_mqtt_listener
+from mqtt_listener import get_mqtt_config, publish_gesture_event, start_mqtt_listener
 from sensor_dataset import register_sensor_dataset
 from room_insights import register_room_insights
 from room_history import record_sensor_reading, register_room_history, update_sensor_state
-from settings_store import SettingsStore, validate_camera, validate_detection, validate_audio
+from settings_store import (
+    SettingsStore,
+    default_gesture_settings,
+    validate_audio,
+    validate_camera,
+    validate_detection,
+    validate_gesture,
+)
+from vision_pipeline import (
+    ALL_SUPPORTED_GESTURES,
+    AsyncPersistenceWorker,
+    FaceBlurTracker,
+    FaceDetectCadenceCache,
+    GestureCadenceCache,
+    GestureTracker,
+    SMART_OFFICE_GESTURE_PRESET,
+    SNAPSHOT_ACTION_GESTURES,
+    apply_soft_frosted_oval,
+    associate_gestures_to_people,
+    classify_person_posture,
+    detect_face_observations,
+    draw_gesture_overlays,
+    draw_subtle_pose_skeleton,
+    extract_gesture_detections,
+    extract_pose_persons,
+    face_oval_from_box_fallback,
+    face_oval_from_pose_keypoints,
+    face_oval_from_yunet,
+    format_hagrid_label,
+    resolve_inference_device,
+)
 
 import cv2
 import numpy as np
@@ -34,14 +64,52 @@ except Exception:
 
 app = Flask(__name__)
 register_admin_auth(app)
-cv2.setNumThreads(1)
-CUSTOM_MODEL_PATH = os.path.join(app.root_path, "best_smartoffice.pt")
-BASE_MODEL_PATH = os.path.join(app.root_path, "yolo11n.pt")
-MODEL_PATH = os.path.abspath(os.environ.get(
-    "SMARTOFFICE_MODEL",
-    BASE_MODEL_PATH if os.path.isfile(BASE_MODEL_PATH) else CUSTOM_MODEL_PATH,
-))
+cv2.setUseOptimized(True)
+try:
+    _cv_threads = int(os.environ.get("SMARTOFFICE_CV_THREADS", "0"))
+except ValueError:
+    _cv_threads = 0
+if _cv_threads > 0:
+    cv2.setNumThreads(_cv_threads)
+INFERENCE_DEVICE, INFERENCE_HALF, INFERENCE_DEVICE_LABEL = resolve_inference_device(
+    os.environ.get("SMARTOFFICE_DEVICE", "auto")
+)
+DEFAULT_MODEL_PATH = os.path.join(app.root_path, "yolo11s-pose.pt")
+MODEL_PATH = os.path.abspath(
+    os.environ.get("SMARTOFFICE_POSE_MODEL")
+    or os.environ.get("SMARTOFFICE_MODEL")
+    or DEFAULT_MODEL_PATH
+)
 model = YOLO(MODEL_PATH)
+DEFAULT_GESTURE_MODEL_PATH = os.path.join(app.root_path, "YOLOv10n_gestures.pt")
+GESTURE_MODEL_PATH = os.path.abspath(os.environ.get("SMARTOFFICE_GESTURE_MODEL", DEFAULT_GESTURE_MODEL_PATH))
+GESTURE_ENABLED = os.environ.get("SMARTOFFICE_GESTURE_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+try:
+    GESTURE_CONFIDENCE = min(0.95, max(0.25, float(os.environ.get("SMARTOFFICE_GESTURE_CONF", "0.55"))))
+except ValueError:
+    GESTURE_CONFIDENCE = 0.55
+try:
+    GESTURE_INTERVAL = max(1, int(os.environ.get("SMARTOFFICE_GESTURE_INTERVAL", "2")))
+except ValueError:
+    GESTURE_INTERVAL = 2
+gesture_model = None
+if os.path.isfile(GESTURE_MODEL_PATH):
+    try:
+        gesture_model = YOLO(GESTURE_MODEL_PATH)
+    except Exception as error:
+        app.logger.warning("Gesture model failed to load (%s); continuing without HaGRIDv2.", error)
+        gesture_model = None
+try:
+    YUNET_DETECT_INTERVAL = max(1, int(os.environ.get("SMARTOFFICE_YUNET_INTERVAL", "3")))
+except ValueError:
+    YUNET_DETECT_INTERVAL = 3
+try:
+    JPEG_QUALITY = max(40, min(95, int(os.environ.get("SMARTOFFICE_JPEG_QUALITY", "75"))))
+except ValueError:
+    JPEG_QUALITY = 75
+JPEG_ENCODE_PARAMS = [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY]
+persistence_worker = AsyncPersistenceWorker(maxsize=64)
+atexit.register(persistence_worker.stop)
 FACE_MODEL_PATH = os.path.join(app.root_path, "face_detection_yunet_2023mar.onnx")
 FACE_DETECTOR = None
 if os.path.isfile(FACE_MODEL_PATH) and hasattr(cv2, "FaceDetectorYN_create"):
@@ -67,6 +135,10 @@ saved_detection = settings_store.load("detection", {"confidence": DETECTION_CONF
 DETECTION_CONFIDENCE = saved_detection["confidence"]
 ZONE_CONFIG = saved_detection["zone"]
 AUDIO_THRESHOLD_DBFS = settings_store.load("audio", {"threshold_dbfs": AUDIO_THRESHOLD_DBFS})["threshold_dbfs"]
+_gesture_defaults = default_gesture_settings()
+_gesture_defaults["enabled"] = GESTURE_ENABLED
+_gesture_defaults["confidence"] = GESTURE_CONFIDENCE
+GESTURE_SETTINGS = settings_store.load("gesture", _gesture_defaults)
 settings_lock = threading.Lock()
 CAMERA_AUTOSTART = os.environ.get("SMARTOFFICE_CAMERA_AUTOSTART") == "1"
 AUDIO_CALIBRATION_SEGMENTS = 2
@@ -75,15 +147,6 @@ os.makedirs(SNAPSHOT_DIR, exist_ok=True)
 os.makedirs(DATASET_DIR, exist_ok=True)
 os.makedirs(RAW_DATASET_DIR, exist_ok=True)
 
-ALLOWED_DESK_CLASSES = {
-    "laptop": "laptop", "mouse": "mouse", "keyboard": "keyboard",
-    "key": "kunci", "keys": "kunci", "tumbler": "tumbler",
-    "cup": "tumbler", "bottle": "tumbler",
-    "cell phone": "handphone", "cell-phone": "handphone", "cellphone": "handphone",
-    "mobile phone": "handphone", "mobile-phone": "handphone",
-    "phone": "handphone", "smart phone": "handphone", "smartphone": "handphone", "handphone": "handphone",
-}
-PERSON_CLASS_ALIASES = {"person", "people"}
 state_lock = threading.Lock()
 latest_frame = None
 latest_clean_frame = None
@@ -93,7 +156,7 @@ camera_scan_requested = False
 camera_preference = settings_store.load("camera", {"index": None})["index"]
 system_state = {
     "person_detected": False, "person_count": 0, "person_confidence": 0.0,
-    "visual_activity": "Menunggu kamera", "desk_objects": [],
+    "visual_activity": "Menunggu kamera",
     "co2_ppm": None, "temperature_c": None, "humidity_percent": None,
     "sensor_status": "Mode demo (data dummy)", "sensor_updated_at": None,
     "mqtt_status": "Menunggu inisialisasi MQTT", "mqtt_last_message_at": None,
@@ -110,8 +173,19 @@ system_state = {
     "audio_accuracy_percent": None, "audio_reviewed_samples": 0,
     "audio_baseline_dbfs": None, "audio_calibration_progress": 0,
     "camera_fps": 0.0, "inference_ms": 0.0,
+    "inference_device": INFERENCE_DEVICE_LABEL, "inference_half": INFERENCE_HALF,
     "detection_confidence_threshold": DETECTION_CONFIDENCE,
     "zone_config": ZONE_CONFIG.copy(), "model_name": os.path.basename(MODEL_PATH),
+    "pose_enabled": True,
+    "postures": [], "dominant_posture": None,
+    "gesture_enabled": gesture_model is not None and GESTURE_SETTINGS["enabled"],
+    "gesture_model_name": os.path.basename(GESTURE_MODEL_PATH) if gesture_model is not None else None,
+    "active_gestures": [], "dominant_gesture": None, "recent_gestures": [],
+    "gesture_settings": GESTURE_SETTINGS.copy(),
+    "gesture_catalog": [{"key": k, "label": format_hagrid_label(k)} for k in ALL_SUPPORTED_GESTURES],
+    "gesture_preset_smart_office": list(SMART_OFFICE_GESTURE_PRESET),
+    "gesture_mqtt_topic": get_mqtt_config()["gesture_topic"],
+    "privacy_blur_mode": "soft_frosted",
     "zone_duration_sec": 0.0, "zone_entries_today": 0, "zone_exits_today": 0,
 }
 
@@ -340,71 +414,37 @@ def save_snapshot(frame, people, confidence, trigger="manual"):
 
 
 def detect_face_boxes(frame):
-    """Run lightweight YuNet once per frame and return face boxes in source-frame coordinates."""
-    if FACE_DETECTOR is None:
-        return []
-    height, width = frame.shape[:2]
-    scale = min(320.0 / width, 320.0 / height)
-    resized_w, resized_h = max(1, int(round(width * scale))), max(1, int(round(height * scale)))
-    resized = cv2.resize(frame, (resized_w, resized_h), interpolation=cv2.INTER_AREA)
-    pad_x, pad_y = (320 - resized_w) // 2, (320 - resized_h) // 2
-    canvas = np.zeros((320, 320, 3), dtype=np.uint8)
-    canvas[pad_y:pad_y + resized_h, pad_x:pad_x + resized_w] = resized
-    try:
-        FACE_DETECTOR.setInputSize((320, 320))
-        _, detections = FACE_DETECTOR.detect(canvas)
-    except cv2.error:
-        return []
-    if detections is None:
-        return []
-    boxes = []
-    for detection in detections:
-        fx = (float(detection[0]) - pad_x) / scale
-        fy = (float(detection[1]) - pad_y) / scale
-        fw = float(detection[2]) / scale
-        fh = float(detection[3]) / scale
-        score = float(detection[-1])
-        x1, y1 = max(0, int(fx)), max(0, int(fy))
-        x2, y2 = min(width, int(fx + fw)), min(height, int(fy + fh))
-        if x2 > x1 and y2 > y1:
-            boxes.append((x1, y1, x2, y2, score))
-    return boxes
+    """Run lightweight YuNet once per frame and return face detections with eye-tilt angle."""
+    return detect_face_observations(frame, FACE_DETECTOR)
 
 
-def blur_face_oval(frame, box, source=None, detected_faces=None):
-    """Blur an oval centered on a YuNet face detection, with a small-box fallback."""
+def blur_face_oval(
+    frame,
+    box,
+    source=None,
+    detected_faces=None,
+    keypoints=None,
+    track_id=None,
+    blur_tracker=None,
+    person_center=None,
+):
+    """Apply Soft Frosted privacy blur via YuNet -> YOLO-Pose head keypoints -> box fallback."""
     x1, y1, x2, y2 = box
-    source = source if source is not None else frame
-    crop = source[y1:y2, x1:x2]
-    height, width = crop.shape[:2]
-    if width < 16 or height < 24:
+    if x2 - x1 < 16 or y2 - y1 < 24:
         return None
-    candidates = [face for face in (detected_faces or [])
-                  if face[0] < x2 and face[2] > x1 and face[1] < y2 and face[3] > y1]
-    face = max(candidates, key=lambda item: item[4]) if candidates else None
-    if face is None:
-        # Do not put an oval on an estimated body location when face detection is available.
-        if FACE_DETECTOR is not None:
-            return None
-        # Fallback for OpenCV builds without YuNet: approximate the head area in the person box.
-        center_x, center_y = width // 2, int(height * .29)
-        radius_x, radius_y = max(8, int(width * .23)), max(10, int(height * .13))
-    else:
-        fx, fy, fx2, fy2, _ = face
-        fx, fy, fw, fh = int(fx - x1), int(fy - y1), int(fx2 - fx), int(fy2 - fy)
-        center_x, center_y = fx + fw // 2, fy + fh // 2
-        radius_x, radius_y = max(8, int(fw * .62)), max(10, int(fh * .72))
-    center_x = min(max(center_x, radius_x), max(radius_x, width - radius_x - 1))
-    center_y = min(max(center_y, radius_y), max(radius_y, height - radius_y - 1))
-    mask = np.zeros((height, width), dtype=np.uint8)
-    cv2.ellipse(mask, (center_x, center_y), (radius_x, radius_y), 0, 0, 360, 255, -1, cv2.LINE_AA)
-    sigma = max(2.0, min(radius_x, radius_y) * .18)
-    alpha = cv2.GaussianBlur(mask, (0, 0), sigmaX=sigma).astype(np.float32) / 255.0
-    blur_size = max(15, int(min(radius_x, radius_y) * 1.3) | 1)
-    blurred = cv2.GaussianBlur(crop, (blur_size, blur_size), max(5.0, sigma * 1.8))
-    alpha = alpha[:, :, None]
-    frame[y1:y2, x1:x2] = (crop.astype(np.float32) * (1 - alpha) + blurred.astype(np.float32) * alpha).astype(np.uint8)
-    return mask
+    source = source if source is not None else frame
+    oval = face_oval_from_yunet(box, detected_faces)
+    if oval is None:
+        oval = face_oval_from_pose_keypoints(keypoints, box)
+    if oval is None and FACE_DETECTOR is None:
+        oval = face_oval_from_box_fallback(box)
+
+    opacity = 1.0
+    if blur_tracker is not None and track_id is not None:
+        oval, opacity = blur_tracker.resolve(track_id, oval, person_center=person_center)
+    if oval is None:
+        return None
+    return apply_soft_frosted_oval(frame, source, oval, opacity_scale=opacity)
 
 
 def generate_video_frames():
@@ -422,11 +462,16 @@ def generate_video_frames():
     activity_history = deque(maxlen=5)
     last_sample_at = 0.0
     last_auto_snapshot_at = 0.0
+    last_gesture_snapshot_at = 0.0
     last_spatiotemporal_at = 0.0
     last_dark_event_at = 0.0
     was_dark = False
     session_id = uuid.uuid4().hex[:12]
     last_perf_at = time.perf_counter()
+    blur_tracker = FaceBlurTracker(ema_alpha=0.42, max_hold_frames=6)
+    face_cadence = FaceDetectCadenceCache(interval=YUNET_DETECT_INTERVAL)
+    gesture_cadence = GestureCadenceCache(interval=GESTURE_INTERVAL)
+    gesture_tracker = GestureTracker(min_confirm_frames=2, hold_frames=6, event_cooldown_sec=3.0)
 
     def finish_zone_visit(track_id):
         visit = zone_visits.pop(track_id, None)
@@ -495,7 +540,9 @@ def generate_video_frames():
                     latest_frame = latest_clean_frame = None
                     system_state.update({
                         "person_detected": False, "person_count": 0, "person_confidence": 0.0,
-                        "visual_activity": "Kamera belum tersedia", "desk_objects": [],
+                        "visual_activity": "Kamera belum tersedia",
+                        "postures": [], "dominant_posture": None,
+                        "active_gestures": [], "dominant_gesture": None,
                         "final_validation": "Menunggu kamera yang dapat digunakan",
                         "camera_status": "Kamera pilihan belum tersedia" if preference is not None else "Mencari kamera yang tersedia",
                         "camera_index": None, "camera_configured_stream": False,
@@ -515,6 +562,10 @@ def generate_video_frames():
                 was_disconnected = False
                 session_id = uuid.uuid4().hex[:12]
                 active_tracks.clear()
+                blur_tracker.clear()
+                face_cadence.reset()
+                gesture_cadence.reset()
+                gesture_tracker.clear()
                 previous_centers = []
                 count_history.clear()
                 activity_history.clear()
@@ -527,22 +578,30 @@ def generate_video_frames():
                 available = system_state["available_camera_indices"]
                 if camera_index is not None and camera_index not in available:
                     system_state["available_camera_indices"] = sorted([*available, camera_index])
-            if frame.shape[1] > 480:
-                ratio = 480.0 / frame.shape[1]
-                frame = cv2.resize(frame, (480, int(frame.shape[0] * ratio)), interpolation=cv2.INTER_AREA)
-            h, w = frame.shape[:2]
+            clean_frame = frame
+            if clean_frame.shape[1] > 960:
+                clean_ratio = 960.0 / clean_frame.shape[1]
+                clean_frame = cv2.resize(clean_frame, (960, int(clean_frame.shape[0] * clean_ratio)), interpolation=cv2.INTER_AREA)
             with state_lock:
-                latest_clean_frame = frame.copy()
+                latest_clean_frame = clean_frame.copy()
+            if frame.shape[1] > 640:
+                ratio = 640.0 / frame.shape[1]
+                frame = cv2.resize(frame, (640, int(frame.shape[0] * ratio)), interpolation=cv2.INTER_AREA)
+            h, w = frame.shape[:2]
             small_gray = cv2.cvtColor(cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
             brightness = float(np.mean(small_gray))
             if brightness < BRIGHTNESS_THRESHOLD:
                 if not was_dark or now - last_dark_event_at >= 30:
-                    save_quality_event("dark_frame", brightness)
+                    persistence_worker.submit(save_quality_event, "dark_frame", brightness)
                     last_dark_event_at = now
                 was_dark = True
                 for tracked_id in list(zone_visits):
                     finish_zone_visit(tracked_id)
                 active_tracks.clear()
+                blur_tracker.clear()
+                face_cadence.reset()
+                gesture_cadence.reset()
+                gesture_tracker.clear()
                 count_history.clear()
                 activity_history.clear()
                 dark_elapsed = max(1e-6, time.perf_counter() - last_perf_at)
@@ -554,7 +613,9 @@ def generate_video_frames():
                         continue
                     system_state.update({
                         "person_detected": False, "person_count": 0, "person_confidence": 0.0,
-                        "visual_activity": "Frame gelap; deteksi dilewati", "desk_objects": [],
+                        "visual_activity": "Frame gelap; deteksi dilewati",
+                        "postures": [], "dominant_posture": None,
+                        "active_gestures": [], "dominant_gesture": None,
                         "final_validation": "Frame terlalu gelap untuk deteksi yang andal",
                         "dark_frame": True, "frame_brightness": round(brightness, 2),
                         "camera_status": "Kamera terhubung · frame gelap", "camera_index": camera_index,
@@ -563,7 +624,7 @@ def generate_video_frames():
                         "zone_duration_sec": 0.0,
                     })
                     latest_frame = frame.copy()
-                ok, buffer = cv2.imencode(".jpg", frame)
+                ok, buffer = cv2.imencode(".jpg", frame, JPEG_ENCODE_PARAMS)
                 if ok:
                     try:
                         yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n"
@@ -574,55 +635,142 @@ def generate_video_frames():
                 time.sleep(.1)
                 continue
             if was_dark:
-                save_quality_event("dark_frame_ended", brightness)
+                persistence_worker.submit(save_quality_event, "dark_frame_ended", brightness)
                 was_dark = False
             with state_lock:
                 zone = ZONE_CONFIG.copy()
+                gesture_cfg = GESTURE_SETTINGS.copy()
             roi = (int(w * zone["x1"]), int(h * zone["y1"]), int(w * zone["x2"]), int(h * zone["y2"]))
-            people, confidences, centers, desk_items, object_boxes = [], [], [], [], []
             inference_start = time.perf_counter()
-            result = model.predict(source=frame, imgsz=320, conf=DETECTION_CONFIDENCE, max_det=12, verbose=False)[0]
-            inference_ms = (time.perf_counter() - inference_start) * 1000
-            for box in result.boxes:
-                cls_id, conf = int(box.cls[0]), float(box.conf[0])
-                label = str(model.names[cls_id]).lower()
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
-                if label in PERSON_CLASS_ALIASES:
-                    people.append((x1, y1, x2, y2))
-                    confidences.append(conf)
-                    center = ((x1 + x2) // 2, (y1 + y2) // 2)
-                    centers.append(center)
-                elif label in ALLOWED_DESK_CLASSES:
-                    mapped = ALLOWED_DESK_CLASSES[label]
-                    desk_items.append(f"{mapped} ({conf * 100:.0f}%)")
-                    object_boxes.append((x1, y1, x2, y2, mapped, conf))
-
+            pose_result = model.predict(
+                source=frame,
+                imgsz=320,
+                conf=DETECTION_CONFIDENCE,
+                max_det=12,
+                device=INFERENCE_DEVICE,
+                half=INFERENCE_HALF,
+                verbose=False,
+            )[0]
+            people, confidences, centers, person_keypoints = extract_pose_persons(pose_result, w, h)
             track_ids, next_track_id = assign_track_ids(centers, active_tracks, next_track_id)
+            blur_tracker.prune(set(active_tracks))
+
+            confirmed_gestures = []
+            gesture_active = gesture_model is not None and gesture_cfg["enabled"] and len(gesture_cfg["allowed_gestures"]) > 0
+            if gesture_active:
+                gesture_tracker.configure(
+                    min_confirm_frames=gesture_cfg["confirm_frames"],
+                    event_cooldown_sec=min(3.0, gesture_cfg["action_cooldown_sec"]),
+                )
+                ran_gesture = gesture_cadence.should_run(len(people))
+                linked_gestures = []
+                if ran_gesture:
+                    gesture_result = gesture_model.predict(
+                        source=frame,
+                        imgsz=512,
+                        conf=gesture_cfg["confidence"],
+                        max_det=8,
+                        device=INFERENCE_DEVICE,
+                        half=INFERENCE_HALF,
+                        verbose=False,
+                    )[0]
+                    raw_gestures = extract_gesture_detections(
+                        gesture_result,
+                        w,
+                        h,
+                        conf_threshold=gesture_cfg["confidence"],
+                        allowed=set(gesture_cfg["allowed_gestures"]),
+                    )
+                    linked_gestures = associate_gestures_to_people(
+                        raw_gestures,
+                        people,
+                        person_keypoints,
+                        track_ids,
+                    )
+                confirmed_gestures = gesture_tracker.update(
+                    linked_gestures,
+                    set(active_tracks),
+                    now,
+                    datetime.now().astimezone().isoformat(timespec="seconds"),
+                    ran_inference=ran_gesture,
+                )
+            else:
+                gesture_cadence.reset()
+                gesture_tracker.clear()
+            inference_ms = (time.perf_counter() - inference_start) * 1000
             tracked_points = [
                 (track_id, center[0] / w, center[1] / h, confidences[index])
                 for index, (track_id, center) in enumerate(zip(track_ids, centers))
             ]
 
-            # Blur only the segmented silhouette; render labels after blur for readability.
+            # Draw subtle body skeleton, apply Soft Frosted privacy blur (no hard oval border), then render labels.
             original = frame.copy()
-            detected_faces = detect_face_boxes(original)
-            person_masks = [blur_face_oval(frame, box, original, detected_faces) for box in people]
-            for x1, y1, x2, y2, name, conf in object_boxes:
-                color = (60, 210, 115)
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                text = f"{name} {conf * 100:.0f}%"
-                (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, .46, 1)
-                top = max(0, y1 - th - 9)
-                cv2.rectangle(frame, (x1, top), (min(w - 1, x1 + tw + 8), y1), color, -1)
-                cv2.putText(frame, text, (x1 + 4, max(th, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, .46, (18, 35, 31), 1, cv2.LINE_AA)
-            for index, ((x1, y1, x2, y2), conf, mask) in enumerate(zip(people, confidences, person_masks)):
-                if mask is not None and mask.size:
-                    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    if contours:
-                        cv2.drawContours(frame[y1:y2, x1:x2], contours, -1, (255, 190, 75), 1, cv2.LINE_AA)
+            detected_faces = detect_face_boxes(original) if face_cadence.should_run(len(people)) else []
+            postures = [classify_person_posture(kp, box) for kp, box in zip(person_keypoints, people)]
+            for index, (box, conf, center, kp, posture) in enumerate(
+                zip(people, confidences, centers, person_keypoints, postures)
+            ):
+                if kp is not None:
+                    draw_subtle_pose_skeleton(frame, kp)
                 track_id = track_ids[index] if index < len(track_ids) else index + 1
-                cv2.putText(frame, f"Orang #{track_id} {conf * 100:.0f}%", (x1, max(16, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 210, 115), 1, cv2.LINE_AA)
+                blur_face_oval(
+                    frame,
+                    box,
+                    original,
+                    detected_faces,
+                    keypoints=kp,
+                    track_id=track_id,
+                    blur_tracker=blur_tracker,
+                    person_center=center,
+                )
+            draw_gesture_overlays(frame, confirmed_gestures)
+            for index, ((x1, y1, x2, y2), conf, posture) in enumerate(zip(people, confidences, postures)):
+                track_id = track_ids[index] if index < len(track_ids) else index + 1
+                person_text = (
+                    f"Orang #{track_id} - {posture} {conf * 100:.0f}%"
+                    if posture != "Terdeteksi"
+                    else f"Orang #{track_id} {conf * 100:.0f}%"
+                )
+                (tw, th), _ = cv2.getTextSize(person_text, cv2.FONT_HERSHEY_SIMPLEX, .45, 1)
+                top = max(0, y1 - th - 8)
+                cv2.rectangle(frame, (x1, top), (min(w - 1, x1 + tw + 8), max(th + 6, y1)), (24, 52, 56), -1)
+                cv2.putText(frame, person_text, (x1 + 4, max(th + 2, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, .45, (145, 240, 204), 1, cv2.LINE_AA)
+            meaningful_postures = [item for item in postures if item != "Terdeteksi"]
+            dominant_posture = Counter(meaningful_postures).most_common(1)[0][0] if meaningful_postures else None
+            active_gestures_payload = [
+                {
+                    "track_id": item.track_id,
+                    "gesture": item.gesture,
+                    "label": item.label,
+                    "confidence": round(item.confidence * 100, 1),
+                }
+                for item in confirmed_gestures
+            ]
+            dominant_gesture = confirmed_gestures[0].label if confirmed_gestures else None
+            if gesture_active and gesture_tracker.last_new_events:
+                for event in gesture_tracker.last_new_events:
+                    triggered_action = None
+                    if (
+                        gesture_cfg["snapshot_action_enabled"]
+                        and event["gesture"] in SNAPSHOT_ACTION_GESTURES
+                        and (now - last_gesture_snapshot_at) >= gesture_cfg["action_cooldown_sec"]
+                    ):
+                        last_gesture_snapshot_at = now
+                        triggered_action = "snapshot"
+                        event["action"] = "snapshot"
+                        snap_conf = float(np.mean(confidences)) if confidences else (event["confidence"] / 100.0)
+                        persistence_worker.submit(
+                            save_snapshot,
+                            frame.copy(),
+                            max(1, len(people)),
+                            snap_conf,
+                            f"gesture: {event['label']}",
+                        )
+                    if gesture_cfg["mqtt_publish_enabled"]:
+                        persistence_worker.submit(
+                            publish_gesture_event,
+                            {**event, "action": triggered_action},
+                        )
 
             raw_count = len(people)
             count_history.append(raw_count)
@@ -679,7 +827,13 @@ def generate_video_frames():
                 system_state.update({
                     "person_detected": count > 0, "person_count": count,
                     "person_confidence": round(confidence * 100, 1), "visual_activity": activity,
-                    "desk_objects": desk_items,
+                    "postures": postures, "dominant_posture": dominant_posture,
+                    "pose_enabled": True,
+                    "gesture_enabled": gesture_active,
+                    "active_gestures": active_gestures_payload,
+                    "dominant_gesture": dominant_gesture,
+                    "recent_gestures": list(gesture_tracker.recent_events) if gesture_model is not None else [],
+                    "privacy_blur_mode": "soft_frosted",
                     "final_validation": "Orang terdeteksi" if count else "Tidak ada orang terdeteksi",
                     "camera_status": "Kamera terhubung", "camera_index": camera_index,
                     "last_frame_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -688,18 +842,27 @@ def generate_video_frames():
                     "zone_duration_sec": zone_duration,
                 })
             if count and not last_detection and now - last_auto_snapshot_at >= 30:
-                save_snapshot(frame.copy(), count, confidence, "deteksi baru")
+                persistence_worker.submit(save_snapshot, frame.copy(), count, confidence, "deteksi baru")
                 last_auto_snapshot_at = now
             last_detection = count > 0
             if now - last_sample_at >= 30:
-                save_evaluation_sample(frame.copy(), count, confidence, activity, desk_items)
+                persistence_worker.submit(save_evaluation_sample, frame.copy(), count, confidence, activity, [])
                 last_sample_at = now
             if now - last_spatiotemporal_at >= 1:
                 sampled_at = datetime.now().astimezone().isoformat(timespec="seconds")
-                save_spatiotemporal_data(session_id, sampled_at, count, confidence, activity,
-                                         tracked_points, camera_fps, inference_ms)
+                persistence_worker.submit(
+                    save_spatiotemporal_data,
+                    session_id,
+                    sampled_at,
+                    count,
+                    confidence,
+                    activity,
+                    list(tracked_points),
+                    camera_fps,
+                    inference_ms,
+                )
                 last_spatiotemporal_at = now
-            ok, buffer = cv2.imencode(".jpg", frame)
+            ok, buffer = cv2.imencode(".jpg", frame, JPEG_ENCODE_PARAMS)
             if ok:
                 try:
                     yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n"
@@ -724,6 +887,7 @@ atexit.register(camera_worker.stop)
 def index():
     mqtt_cfg = get_mqtt_config() if "get_mqtt_config" in globals() else {"enabled": False, "topic": "smartoffice/scd40/telemetry"}
     mqtt_status = system_state.get("mqtt_status") if "system_state" in globals() else None
+    model_name = os.path.basename(MODEL_PATH)
     return jsonify({
         "service": "smartoffice-backend",
         "status": "ok",
@@ -733,7 +897,16 @@ def index():
             "topic": mqtt_cfg["topic"],
             "status": mqtt_status,
         },
-        "model": os.path.basename(MODEL_PATH),
+        "model": model_name,
+        "pose_enabled": True,
+        "gesture_enabled": globals().get("gesture_model") is not None,
+        "gesture_model": (
+            os.path.basename(globals().get("GESTURE_MODEL_PATH"))
+            if globals().get("gesture_model") is not None and globals().get("GESTURE_MODEL_PATH")
+            else None
+        ),
+        "inference_device": globals().get("INFERENCE_DEVICE_LABEL", "cpu"),
+        "inference_half": bool(globals().get("INFERENCE_HALF", False)),
         "frontend_origin": os.environ.get("SMARTOFFICE_WEB_ORIGIN", "http://127.0.0.1:3000").split(",")[0].rstrip("/"),
         "endpoints": {
             "health": "/api/health",
@@ -902,6 +1075,26 @@ def set_detection_settings():
             system_state["detection_confidence_threshold"] = confidence
             system_state["zone_config"] = ZONE_CONFIG.copy()
     return jsonify({"status": "ok", "confidence": confidence, "zone": ZONE_CONFIG.copy()})
+
+
+@app.route("/api/gesture/settings", methods=["POST"])
+def set_gesture_settings():
+    try:
+        parsed = validate_gesture(request.get_json(silent=True))
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        return jsonify({"status": "error", "message": str(error) or "Pengaturan gesture tidak valid."}), 400
+    with settings_lock:
+        try:
+            settings_store.save("gesture", parsed)
+        except Exception:
+            app.logger.exception("Cannot persist gesture settings")
+            return jsonify({"status": "error", "message": "Pengaturan gesture gagal disimpan. Periksa penyimpanan server lalu coba lagi."}), 503
+        with state_lock:
+            GESTURE_SETTINGS.clear()
+            GESTURE_SETTINGS.update(parsed)
+            system_state["gesture_settings"] = GESTURE_SETTINGS.copy()
+            system_state["gesture_enabled"] = gesture_model is not None and GESTURE_SETTINGS["enabled"]
+    return jsonify({"status": "ok", "gesture": GESTURE_SETTINGS.copy()})
 
 
 @app.route("/api/evaluation")
