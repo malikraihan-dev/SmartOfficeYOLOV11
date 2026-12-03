@@ -7,6 +7,8 @@
     "dev:frontend": "npm --prefix frontend run dev:web:compat",
     "dev:backend": "python backend/app.py",
     "camera:bridge": "python scripts/webcam_bridge.py",
+    "infra:up": "docker compose up -d postgres mosquitto",
+    "infra:stop-apps": "docker compose stop backend frontend",
     "db:postgres": "python backend/scripts/connect_postgres.py --status",
     "test:launcher": "node --test frontend/scripts/dev.test.mjs"
   }
