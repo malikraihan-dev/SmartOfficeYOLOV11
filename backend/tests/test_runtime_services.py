@@ -10,7 +10,14 @@ from pathlib import Path
 from camera_worker import CameraWorker
 from camera_sources import camera_candidates, scan_local_cameras
 from database import Database
-from settings_store import SettingsStore, validate_camera, validate_detection, validate_audio
+from settings_store import (
+    SettingsStore,
+    default_gesture_settings,
+    validate_audio,
+    validate_camera,
+    validate_detection,
+    validate_gesture,
+)
 
 
 class RuntimeServicesTests(unittest.TestCase):
@@ -162,3 +169,48 @@ class RuntimeServicesTests(unittest.TestCase):
             db.write("INSERT INTO sensor_readings (timestamp,co2_ppm,temperature_c,humidity_percent,source) VALUES (?,?,?,?,?)",
                      ("2026-11-13T00:00:00Z", 700, 25, 50, "scd40"))
             self.assertEqual(db.read("SELECT COUNT(*) n FROM sensor_readings")[0]["n"], 1)
+
+    def test_gesture_settings_route_validates_persists_and_preserves_state_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Flask(__name__)
+            store = SettingsStore(str(Path(directory) / "settings.db"))
+            initial = default_gesture_settings()
+            namespace = dict(
+                app=app,
+                request=request,
+                jsonify=jsonify,
+                settings_store=store,
+                settings_lock=threading.Lock(),
+                state_lock=threading.Lock(),
+                GESTURE_SETTINGS=dict(initial),
+                gesture_model=object(),
+                system_state={"gesture_enabled": True, "gesture_settings": dict(initial)},
+                validate_gesture=validate_gesture,
+            )
+            tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8"))
+            nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "set_gesture_settings"]
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), "gesture_routes", "exec"), namespace)
+            client = app.test_client()
+
+            updated = {
+                "enabled": True,
+                "confidence": 0.45,
+                "confirm_frames": 3,
+                "action_cooldown_sec": 15.0,
+                "allowed_gestures": ["like", "take_picture"],
+                "snapshot_action_enabled": True,
+                "mqtt_publish_enabled": False,
+            }
+            res = client.post("/api/gesture/settings", json=updated)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(SettingsStore(store.path).load("gesture", {}), updated)
+            self.assertEqual(namespace["GESTURE_SETTINGS"], updated)
+
+            # Unknown gesture class or out-of-range confidence returns 400.
+            self.assertEqual(client.post("/api/gesture/settings", json={**updated, "allowed_gestures": ["bogus"]}).status_code, 400)
+            self.assertEqual(client.post("/api/gesture/settings", json={**updated, "confidence": 0.1}).status_code, 400)
+            self.assertEqual(client.post("/api/gesture/settings", json={**updated, "confirm_frames": 9}).status_code, 400)
+
+            with patch.object(store, "save", side_effect=OSError("disk unavailable")):
+                self.assertEqual(client.post("/api/gesture/settings", json={**updated, "enabled": False}).status_code, 503)
+            self.assertTrue(namespace["GESTURE_SETTINGS"]["enabled"])
