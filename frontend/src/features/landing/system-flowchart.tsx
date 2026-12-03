@@ -26,7 +26,7 @@ export function SystemFlowchart() {
       <div className="flowchart-connector" aria-hidden="true"><span className="flow-pulse" /><span className="flow-pulse flow-pulse-r" /><ArrowDown size={20} /></div>
       <div className="flowchart-node flowchart-server">
         <span className="feature-icon"><Server size={20} aria-hidden="true" /></span>
-        <div><h3>Server VisiAir</h3><p>Flask memvalidasi dan menyimpan pembacaan sensor. YOLOv11 memproses frame kamera untuk mendeteksi aktivitas ruang.</p></div>
+        <div><h3>Server VisiAir</h3><p>Flask memvalidasi dan menyimpan pembacaan sensor. YOLO11-Pose dan HaGRIDv2 memproses frame kamera dengan blur privasi wajah.</p></div>
       </div>
       <div className="flowchart-connector flowchart-split" aria-hidden="true"><span className="flow-pulse" /><span className="flow-pulse flow-pulse-r" /><ChevronDown size={14} /><ChevronDown size={14} /></div>
       <ul className="flowchart-branches" aria-label="Akses dasbor setelah masuk">
